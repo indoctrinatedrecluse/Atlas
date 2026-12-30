@@ -1,5 +1,7 @@
 module index
 
+#flag -DSQLITE_ENABLE_FTS5
+
 import db.sqlite
 import domain
 
@@ -135,16 +137,81 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 			'archive' { domain.EntryKind.archive }
 			else { domain.EntryKind.file }
 		}
+		ext := r.vals[6]
+		sz := r.vals[4].i64()
+		if query.extensions.len > 0 && ext !in query.extensions {
+			continue
+		}
+		if query.min_size > 0 && sz < query.min_size {
+			continue
+		}
+		if query.max_size > 0 && sz > query.max_size {
+			continue
+		}
+		if query.dirs_only && kind != .dir {
+			continue
+		}
+		if query.files_only && kind == .dir {
+			continue
+		}
 		tags := if r.vals[7].len > 0 { r.vals[7].split(' ') } else { []string{} }
 		out << domain.Entry{
 			path:        r.vals[0]
 			provider_id: r.vals[1]
 			name:        r.vals[2]
 			kind:        kind
-			size:        r.vals[4].i64()
+			size:        sz
 			modified:    r.vals[5].i64()
-			extension:   r.vals[6]
+			extension:   ext
 			tags:        tags
+		}
+	}
+	return out
+}
+
+// search_all_facets lists indexed entries matching facet filters even with an empty text query.
+pub fn (idx &SQLiteIndex) search_all_facets(query domain.Query) []domain.Entry {
+	if query.text.trim_space().len > 0 {
+		return idx.search(query)
+	}
+	rows := idx.db.exec('SELECT path, provider_id, name, kind, size, modified, extension, tags FROM entries ORDER BY size DESC LIMIT 200;') or {
+		return []domain.Entry{}
+	}
+	mut out := []domain.Entry{}
+	for r in rows {
+		kind := match r.vals[3] {
+			'dir' { domain.EntryKind.dir }
+			'symlink' { domain.EntryKind.symlink }
+			'archive' { domain.EntryKind.archive }
+			else { domain.EntryKind.file }
+		}
+		ext := r.vals[6]
+		sz := r.vals[4].i64()
+		if query.extensions.len > 0 && ext !in query.extensions {
+			continue
+		}
+		if query.min_size > 0 && sz < query.min_size {
+			continue
+		}
+		if query.dirs_only && kind != .dir {
+			continue
+		}
+		if query.files_only && kind == .dir {
+			continue
+		}
+		tags := if r.vals[7].len > 0 { r.vals[7].split(' ') } else { []string{} }
+		out << domain.Entry{
+			path:        r.vals[0]
+			provider_id: r.vals[1]
+			name:        r.vals[2]
+			kind:        kind
+			size:        sz
+			modified:    r.vals[5].i64()
+			extension:   ext
+			tags:        tags
+		}
+		if out.len >= 80 {
+			break
 		}
 	}
 	return out

@@ -6,6 +6,12 @@ import domain
 // ArchiveAdapter wraps bsdtar/libarchive (built into Windows 11, macOS, Linux)
 // strictly via argument arrays — never shell string concatenation (§6, §7.2).
 pub fn list_archive_entries(archive_path string, max_entries int) ![]domain.Entry {
+	return list_archive_dir(archive_path, '', max_entries)
+}
+
+// list_archive_dir lists immediate children inside an archive at inner_prefix
+// so users can browse .zip/.7z/.tar.gz archives like real folders.
+pub fn list_archive_dir(archive_path string, inner_prefix string, max_entries int) ![]domain.Entry {
 	if !os.exists(archive_path) {
 		return error('archive not found: ${archive_path}')
 	}
@@ -27,24 +33,40 @@ pub fn list_archive_entries(archive_path string, max_entries int) ![]domain.Entr
 	if proc.code != 0 && raw.trim_space().len == 0 {
 		return error('archive list failed: ${err_txt.trim_space()}')
 	}
+	prefix := inner_prefix.replace('\\', '/').trim_left('/').trim_right('/')
+	match_pfx := if prefix.len > 0 { '${prefix}/' } else { '' }
 	limit := if max_entries > 0 { max_entries } else { 500 }
+	mut seen := map[string]bool{}
 	mut out := []domain.Entry{}
+	norm_arc := archive_path.replace('\\', '/')
+
 	for line in raw.split_into_lines() {
-		clean := line.trim_space().replace('\\', '/')
+		clean := line.trim_space().replace('\\', '/').trim_left('/')
 		if clean.len == 0 {
 			continue
 		}
+		if match_pfx.len > 0 && !clean.starts_with(match_pfx) {
+			continue
+		}
+		rest := if match_pfx.len > 0 { clean[match_pfx.len..] } else { clean }
+		if rest.len == 0 {
+			continue
+		}
+		is_dir := rest.ends_with('/') || rest.contains('/')
+		seg := rest.all_before('/')
+		if seg.len == 0 || seg in seen {
+			continue
+		}
+		seen[seg] = true
 		if out.len >= limit {
 			break
 		}
-		is_dir := clean.ends_with('/')
-		trimmed := clean.trim_right('/')
-		name := trimmed.all_after_last('/')
-		ext := if is_dir { '' } else { domain.file_ext(name) }
+		inner_full := if match_pfx.len > 0 { '${match_pfx}${seg}' } else { seg }
+		ext := if is_dir { '' } else { domain.file_ext(seg) }
 		out << domain.Entry{
 			provider_id: 'archive'
-			path:        '${archive_path}::${trimmed}'
-			name:        name
+			path:        '${norm_arc}::${inner_full}'
+			name:        seg
 			kind:        if is_dir { domain.EntryKind.dir } else { domain.EntryKind.file }
 			extension:   ext
 			tags:        ['archive']
@@ -73,6 +95,31 @@ pub fn extract_archive(archive_path string, dst_dir string) ! {
 	proc.close()
 	if proc.code != 0 {
 		return error('archive extraction failed: ${err_txt.trim_space()}')
+	}
+}
+
+// create_zip_archive compresses one or more files/folders into a .zip archive
+// using bsdtar's native zip writer (-a) strictly via argument arrays.
+pub fn create_zip_archive(base_dir string, rel_names []string, out_zip string) ! {
+	if rel_names.len == 0 {
+		return error('no items selected to zip')
+	}
+	tar_bin := os.find_abs_path_of_executable('tar') or {
+		return error('tar (libarchive) not found on PATH')
+	}
+	mut args := ['-a', '-cf', out_zip, '-C', base_dir]
+	for n in rel_names {
+		args << n
+	}
+	mut proc := os.new_process(tar_bin)
+	proc.set_args(args)
+	proc.set_redirect_stdio()
+	proc.run()
+	err_txt := proc.stderr_slurp()
+	proc.wait()
+	proc.close()
+	if proc.code != 0 {
+		return error('zip creation failed: ${err_txt.trim_space()}')
 	}
 }
 

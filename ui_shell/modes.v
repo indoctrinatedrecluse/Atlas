@@ -437,7 +437,31 @@ pub fn build_search_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Elem
 		}),
 	]
 
-	mut y := 108.0
+	mut y := 106.0
+	// Facet filter pills (extension / size filters powered by SQLite FTS5 + SQL facets)
+	facet_vals := ['', 'code', 'media', 'archive', 'docs', 'big1m', 'big100m']
+	facet_lbls := ['ALL', 'CODE', 'MEDIA', 'ARCHIVE', 'DOCS', '> 1 MB', '> 100 MB']
+	facet_cols := [p.ink_muted, p.green, p.magenta, p.amber, p.cyan, p.yellow, p.red]
+	mut fx := 14.0
+	for fi, fval in facet_vals {
+		flbl := facet_lbls[fi]
+		fcol := facet_cols[fi]
+		fid := if fval.len == 0 { 'all' } else { fval }
+		active := state.search_facet == fval
+		fw := math.max(46.0, f64(flbl.len) * 6.8 + 16.0)
+		if fx + fw > bounds.width - 14 {
+			break
+		}
+		kids << ui.button('facet_${fid}', flbl, ui.rect(fx, y, fw, 22), box_bordered(if active { fcol } else { p.bg_panel_alt }, if active { fcol } else { p.border_soft }, 11, 1), ui.TextStyle{
+			color:       if active { p.on_accent } else { fcol }
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		})
+		fx += fw + 6.0
+	}
+	y += 30.0
 	if state.saved_searches.len > 0 {
 		mut sx := 14.0
 		for si, sq in state.saved_searches {

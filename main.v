@@ -35,6 +35,14 @@ fn on_drop(ev ui.DropEvent) {
 	}
 }
 
+fn on_mouse_button(button int, down bool, x f64, y f64) {
+	ui_shell.handle_mouse_button(mut atlas_app, button, down, x, y)
+}
+
+fn on_pointer_move(x f64, y f64) {
+	ui_shell.handle_pointer_move(mut atlas_app, x, y)
+}
+
 // schedule_tick polls live Win32 CPU/RAM telemetry and completed background queue jobs.
 fn schedule_tick() {
 	ui.after(1.5, fn () {
@@ -63,6 +71,8 @@ fn main() {
 	ui.on_key_event(on_key_event)
 	ui.on_scroll(on_scroll)
 	ui.on_drop(on_drop)
+	ui.on_mouse_button(on_mouse_button)
+	ui.on_pointer_move(on_pointer_move)
 	// Try applying the live Win32 titlebar/taskbar icon immediately after window opens.
 	ui.after(0.25, fn () {
 		ico := os.join_path(os.getwd(), 'assets', 'atlas.ico')

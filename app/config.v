@@ -11,6 +11,10 @@ pub mut:
 	show_hidden      bool
 	use_trash        bool = true
 	compact_density  bool = true
+	side_w           f64  = 204.0
+	insp_w           f64  = 288.0
+	dock_h           f64  = 174.0
+	pane_split       f64  = 0.50
 }
 
 pub fn config_path() string {
@@ -33,7 +37,8 @@ pub fn load_config(path string) PersistedConfig {
 			continue
 		}
 		key := parts[0].trim_space()
-		val := parts[1].trim_space().to_lower() == 'true'
+		raw_val := parts[1].trim_space()
+		val := raw_val.to_lower() == 'true'
 		match key {
 			'high_contrast' { cfg.high_contrast = val }
 			'reduced_effects' { cfg.reduced_effects = val }
@@ -41,6 +46,22 @@ pub fn load_config(path string) PersistedConfig {
 			'show_hidden' { cfg.show_hidden = val }
 			'use_trash' { cfg.use_trash = val }
 			'compact_density' { cfg.compact_density = val }
+			'side_w' {
+				v := raw_val.f64()
+				if v >= 150 && v <= 360 { cfg.side_w = v }
+			}
+			'insp_w' {
+				v := raw_val.f64()
+				if v >= 220 && v <= 460 { cfg.insp_w = v }
+			}
+			'dock_h' {
+				v := raw_val.f64()
+				if v >= 120 && v <= 320 { cfg.dock_h = v }
+			}
+			'pane_split' {
+				v := raw_val.f64()
+				if v >= 0.25 && v <= 0.75 { cfg.pane_split = v }
+			}
 			else {}
 		}
 	}
@@ -52,6 +73,22 @@ pub fn save_config(path string, cfg PersistedConfig) ! {
 	if !os.is_dir(dir) {
 		os.mkdir_all(dir)!
 	}
-	content := '# ATLAS local preferences\n[ui]\nhigh_contrast = ${cfg.high_contrast}\nreduced_effects = ${cfg.reduced_effects}\nshow_bottom_dock = ${cfg.show_bottom_dock}\nshow_hidden = ${cfg.show_hidden}\ncompact_density = ${cfg.compact_density}\n\n[safety]\nuse_trash = ${cfg.use_trash}\n'
+	content := '# ATLAS local preferences
+[ui]
+high_contrast = ${cfg.high_contrast}
+reduced_effects = ${cfg.reduced_effects}
+show_bottom_dock = ${cfg.show_bottom_dock}
+show_hidden = ${cfg.show_hidden}
+compact_density = ${cfg.compact_density}
+
+[layout]
+side_w = ${cfg.side_w:.0f}
+insp_w = ${cfg.insp_w:.0f}
+dock_h = ${cfg.dock_h:.0f}
+pane_split = ${cfg.pane_split:.3f}
+
+[safety]
+use_trash = ${cfg.use_trash}
+'
 	os.write_file(path, content)!
 }

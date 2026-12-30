@@ -7,8 +7,23 @@ fn test_palette_filtering() {
 
 	state.palette_query = 'rename'
 	filtered := palette_commands(state)
-	assert filtered.len == 1
-	assert filtered[0].id == 'cmd_rename'
+	assert filtered.len >= 2
+	assert filtered.any(it.id == 'cmd_rename')
+	assert filtered.any(it.id == 'cmd_batch_rename')
+}
+
+fn test_multi_select_and_batch_rename() {
+	mut state := new_demo_state()
+	state.create_empty_file('a_tmp.txt')
+	state.create_empty_file('b_tmp.txt')
+	state.clear_selection()
+	state.toggle_select_path('D:/Dev/Projects/ATLAS/a_tmp.txt')
+	state.toggle_select_path('D:/Dev/Projects/ATLAS/b_tmp.txt')
+	assert state.selected_count() == 2
+	state.apply_batch_rename('shot_{n}')
+	assert state.provider.exists('D:/Dev/Projects/ATLAS/shot_01.txt')
+	assert state.provider.exists('D:/Dev/Projects/ATLAS/shot_02.txt')
+	assert state.selected_count() == 0
 }
 
 fn test_new_folder_and_rename_modals() {

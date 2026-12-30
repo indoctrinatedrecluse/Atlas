@@ -57,6 +57,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "contextmenu"; Description: "Add ""Open in ATLAS"" to Windows Explorer right-click menu"; GroupDescription: "Windows integration:"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDistDir}\atlas.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -76,6 +77,13 @@ Name: "{autodesktop}\ATLAS File Manager"; Filename: "{app}\atlas.exe"; IconFilen
 Root: HKA; Subkey: "Software\ATLAS"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\ATLAS"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\ATLAS"; ValueType: string; ValueName: "InstallMode"; ValueData: "setup"; Flags: uninsdeletevalue
+; Optional Windows Explorer "Open in ATLAS" context menu (shares the app icon)
+Root: HKA; Subkey: "Software\Classes\Directory\shell\ATLAS"; ValueType: string; ValueData: "Open in ATLAS"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Directory\shell\ATLAS"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\assets\atlas.ico"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\ATLAS\command"; ValueType: string; ValueData: """{app}\atlas.exe"" ""%1"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\ATLAS"; ValueType: string; ValueData: "Open in ATLAS"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\ATLAS"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\assets\atlas.ico"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\ATLAS\command"; ValueType: string; ValueData: """{app}\atlas.exe"" ""%V"""; Tasks: contextmenu
 
 [Run]
 Filename: "{app}\atlas.exe"; Description: "Launch ATLAS File Manager"; Flags: nowait postinstall skipifsilent

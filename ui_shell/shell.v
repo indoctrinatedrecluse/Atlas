@@ -16,8 +16,8 @@ pub fn build_shell(state &app.AppState) ui.Element {
 	status_h := 30.0
 	body_y := top_h + 7.0
 	body_h := math.max(300.0, h - top_h - status_h - 15.0)
-	side_w := 204.0
-	insp_w := 284.0
+	side_w := math.max(150.0, math.min(360.0, state.side_w))
+	insp_w := math.max(220.0, math.min(460.0, state.insp_w))
 	center_x := side_w + 14.0
 	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
 
@@ -42,10 +42,16 @@ pub fn build_shell(state &app.AppState) ui.Element {
 	}
 	children << build_topbar(state, w, top_h, p)
 	children << build_sidebar(state, ui.rect(8, body_y, side_w, body_h), p)
+	// Draggable vertical splitter handles (Sidebar | Center | Inspector)
+	children << ui.view('split_side', ui.rect(side_w + 9.0, body_y + 18.0, 4.0, body_h - 36.0), box_flat(if state.drag_split == 'side' { p.cyan } else { p.border_soft }, 2), []ui.Element{})
 	children << center_view
+	children << ui.view('split_insp', ui.rect(w - insp_w - 13.0, body_y + 18.0, 4.0, body_h - 36.0), box_flat(if state.drag_split == 'insp' { p.yellow } else { p.border_soft }, 2), []ui.Element{})
 	children << build_inspector(state, ui.rect(w - insp_w - 8, body_y, insp_w, body_h), p)
 	children << build_statusbar(state, ui.rect(0, h - status_h, w, status_h), p)
 
+	if state.ctx_open {
+		children << build_context_menu(state, w, h, p)
+	}
 	if state.modal != .none {
 		children << build_modal_overlay(state, w, h, p)
 	}
@@ -382,8 +388,9 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 
 	if entry := sel {
 		accent := p.entry_color(entry)
-		// Hero card with quick-action icon row (matches Mockup 4 bottom!)
-		kids << ui.view('insp_hero', ui.rect(10, 36, frame.width - 20, 96), box_gradient(p.badge_bg(entry), p.bg_surface, 135, 6, accent, 1, p.effects), [
+		is_arc := entry.kind == .archive
+		// Hero card with quick-action rows (OS Open / VS Code / Explorer / Extract / Zip / Hash)
+		mut hero_kids := [
 			entry_icon('insp_hero_ico', entry, ui.rect(10, 10, 22, 22), accent),
 			ui.label('insp_hero_badge', domain.kind_badge(entry), ui.rect(38, 12, 80, 16), ui.TextStyle{
 				color:       accent
@@ -401,42 +408,95 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				size:        9
 				font_family: mono_font
 			}),
-			ui.button('insp_qa_tag', '+TAG', ui.rect(10, 71, 46, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_tag', '+TAG', ui.rect(10, 71, 44, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
 				color:       p.magenta
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_ren', 'REN', ui.rect(60, 71, 42, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_ren', 'REN', ui.rect(58, 71, 40, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
 				color:       p.cyan
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_cpy', 'CPY', ui.rect(106, 71, 42, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_cpy', 'CPY', ui.rect(102, 71, 40, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
 				color:       p.yellow
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_del', 'DEL', ui.rect(152, 71, 42, 18), box_bordered(p.bg_panel_alt, p.red, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_del', 'DEL', ui.rect(146, 71, 40, 18), box_bordered(p.bg_panel_alt, p.red, 3, 1), ui.TextStyle{
 				color:       p.red
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_hash_btn', 'SHA', ui.rect(198, 71, 44, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
+			ui.button('insp_hash_btn', 'SHA', ui.rect(190, 71, 42, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
 				color:       p.green
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-		])
+			ui.button('insp_qa_open', 'OPEN', ui.rect(10, 93, 42, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
+				color:       p.yellow
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+			ui.button('insp_qa_code', 'CODE', ui.rect(56, 93, 42, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
+				color:       p.cyan
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+			ui.button('insp_qa_expl', 'EXPL', ui.rect(102, 93, 42, 18), box_bordered(p.bg_panel_alt, p.ink_muted, 3, 1), ui.TextStyle{
+				color:       p.ink_muted
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+		]
+		if is_arc {
+			hero_kids << ui.button('insp_qa_ext', 'EXT', ui.rect(148, 93, 40, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
+				color:       p.green
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+			hero_kids << ui.button('insp_qa_ext_other', 'EXT->', ui.rect(192, 93, 44, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
+				color:       p.green
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+		} else {
+			hero_kids << ui.button('insp_qa_zip', 'ZIP', ui.rect(148, 93, 40, 18), box_bordered(p.bg_panel_alt, p.amber, 3, 1), ui.TextStyle{
+				color:       p.amber
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+			hero_kids << ui.button('insp_qa_dup', 'DUP', ui.rect(192, 93, 44, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
+				color:       p.magenta
+				size:        7
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+		}
+		kids << ui.view('insp_hero', ui.rect(10, 36, frame.width - 20, 118), box_gradient(p.badge_bg(entry), p.bg_surface, 135, 6, accent, 1, p.effects), hero_kids)
 
 		match state.inspector_tab {
 			.inspector {
@@ -446,7 +506,7 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 					['MODIFIED', entry.formatted_modified()],
 					['CATEGORY', domain.asset_category(entry).to_upper()],
 				]
-				mut ry := 142.0
+				mut ry := 162.0
 				for i, r in rows {
 					kids << ui.label('insp_rk_${i}', r[0], ui.rect(12, ry, 74, 15), ui.TextStyle{
 						color:       p.ink_dim
@@ -645,20 +705,32 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 			}
 			.preview {
 				if state.preview_img_path.len > 0 {
-					img_h := math.min(220.0, math.max(110.0, frame.height - 230.0))
-					kids << ui.view('insp_img_wrap', ui.rect(10, 142, frame.width - 20, img_h), box_bordered(p.bg_root, p.magenta, 4, 1), [
+					img_h := math.min(220.0, math.max(110.0, frame.height - 270.0))
+					kids << ui.view('insp_img_wrap', ui.rect(10, 162, frame.width - 20, img_h), box_bordered(p.bg_root, p.magenta, 4, 1), [
 						ui.image('insp_img', state.preview_img_path, ui.rect(4, 4, frame.width - 28, img_h - 8)),
 					])
-					kids << ui.label('insp_img_meta', state.preview_text, ui.rect(12, 150 + img_h, frame.width - 24, 70), ui.TextStyle{
+					mut meta_y := 170.0 + img_h
+					if state.preview_img_meta.len > 0 {
+						kids << ui.label('insp_img_dims', state.preview_img_meta, ui.rect(12, meta_y, frame.width - 24, 16), ui.TextStyle{
+							color:       p.cyan
+							size:        9
+							font_family: mono_font
+							bold:        true
+						})
+						meta_y += 20.0
+					}
+					kids << ui.label('insp_img_meta', state.preview_text, ui.rect(12, meta_y, frame.width - 24, 72), ui.TextStyle{
 						color:       p.ink_muted
 						size:        9
 						font_family: mono_font
 						lines:       0
 						valign:      .top
 					})
+				} else if domain.is_text_ext(state.preview_ext) || state.preview_ext in ['v', 'vml', 'py', 'js', 'ts', 'json', 'toml', 'md', 'sql', 'c', 'h', 'go', 'rs'] {
+					kids << build_syntax_preview('insp_syntax', state.preview_text, state.preview_ext, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
 				} else {
-					kids << ui.view('insp_prev_box', ui.rect(10, 142, frame.width - 20, math.max(80.0, frame.height - 154)), box_bordered(p.bg_root, p.border, 4, 1), [
-						ui.label('insp_prev_txt', text_trunc(state.preview_text, 1400), ui.rect(8, 8, frame.width - 36, math.max(64.0, frame.height - 170)), ui.TextStyle{
+					kids << ui.view('insp_prev_box', ui.rect(10, 162, frame.width - 20, math.max(80.0, frame.height - 174)), box_bordered(p.bg_root, p.border, 4, 1), [
+						ui.label('insp_prev_txt', text_trunc(state.preview_text, 1400), ui.rect(8, 8, frame.width - 36, math.max(64.0, frame.height - 190)), ui.TextStyle{
 							color:       p.ink_muted
 							size:        9
 							font_family: mono_font
@@ -669,13 +741,13 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				}
 			}
 			.info {
-				kids << ui.label('insp_info_hdr', 'SHORTCUTS & SAFETY', ui.rect(12, 144, frame.width - 24, 16), ui.TextStyle{
+				kids << ui.label('insp_info_hdr', 'SHORTCUTS & SAFETY', ui.rect(12, 164, frame.width - 24, 16), ui.TextStyle{
 					color:       p.yellow
 					size:        9
 					font_family: mono_font
 					bold:        true
 				})
-				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nUp / Down   Move selection\nEnter       Open / preview\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (dir OK)\nF6          Move -> other\nF7          New folder\nF8          Queue delete\nEsc         Close dialog\n\nDrag files/folders from Explorer\nonto ATLAS to open them.\n\nAsync worker queue + SHA-256\ncopy verify + atomic temp rename.', ui.rect(12, 166, frame.width - 24, math.max(120.0, frame.height - 178)), ui.TextStyle{
+				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 186, frame.width - 24, math.max(120.0, frame.height - 198)), ui.TextStyle{
 					color:       p.ink_muted
 					size:        9
 					font_family: mono_font
@@ -772,19 +844,25 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 	dy := (h - dh) / 2.0
 	title := match state.modal {
 		.new_folder { 'NEW FOLDER' }
+		.new_file { 'NEW EMPTY FILE' }
 		.rename { 'RENAME ITEM' }
+		.batch_rename { 'BATCH RENAME PATTERN' }
 		.add_tag { 'ADD TAG' }
 		else { 'DIALOG' }
 	}
 	accent := match state.modal {
 		.new_folder { p.green }
+		.new_file { p.cyan }
 		.rename { p.cyan }
+		.batch_rename { p.yellow }
 		.add_tag { p.magenta }
 		else { p.yellow }
 	}
 	placeholder := match state.modal {
 		.new_folder { 'Enter folder name...' }
+		.new_file { 'e.g. notes.txt, script.v...' }
 		.rename { 'Enter new name...' }
+		.batch_rename { 'e.g. shot_{n} or {name}_v2' }
 		.add_tag { 'e.g. hero, wip, archive...' }
 		else { '' }
 	}
@@ -894,12 +972,19 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'insp_hash_btn' { state.compute_selected_hash(); state.inspector_tab = .inspector }
 		'insp_qa_tag', 'insp_tag_plus' { state.open_add_tag_modal() }
 		'insp_qa_ren', 'act_rename' { state.open_rename_modal() }
+		'insp_qa_open' { state.open_selected_default() }
+		'insp_qa_code' { state.open_selected_vscode() }
+		'insp_qa_expl' { state.reveal_selected_explorer(false) }
+		'insp_qa_zip' { state.compress_selected_to_zip() }
+		'insp_qa_dup' { state.duplicate_selected_here() }
+		'insp_qa_ext' { state.extract_selected_archive(false) }
+		'insp_qa_ext_other' { state.extract_selected_archive(true) }
 		'insp_qa_cpy', 'act_copy', 'left_copy', 'right_copy' {
 			if id == 'left_copy' { state.active_pane = .left }
 			if id == 'right_copy' { state.active_pane = .right }
-			state.enqueue_copy_to_other()
+			state.batch_enqueue_copy()
 		}
-		'insp_qa_del', 'act_delete' { state.enqueue_delete_selected() }
+		'insp_qa_del', 'act_delete' { state.batch_enqueue_delete() }
 		'act_mkdir', 'left_mkdir', 'right_mkdir' {
 			if id == 'left_mkdir' { state.active_pane = .left }
 			if id == 'right_mkdir' { state.active_pane = .right }
@@ -908,8 +993,56 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'act_move', 'left_move', 'right_move' {
 			if id == 'left_move' { state.active_pane = .left }
 			if id == 'right_move' { state.active_pane = .right }
-			state.enqueue_move_to_other()
+			state.batch_enqueue_move()
 		}
+		'left_batch_zip', 'right_batch_zip' {
+			state.active_pane = if id == 'left_batch_zip' { .left } else { .right }
+			state.compress_selected_to_zip()
+		}
+		'left_batch_ren', 'right_batch_ren' {
+			state.active_pane = if id == 'left_batch_ren' { .left } else { .right }
+			state.open_batch_rename_modal()
+		}
+		'left_sel_clr', 'right_sel_clr' { state.clear_selection() }
+		// Context menu actions
+		'ctx_dismiss' { state.close_context_menu() }
+		'ctx_open' { state.close_context_menu(); state.activate_selected(state.active_pane) }
+		'ctx_open_default' { state.close_context_menu(); state.open_selected_default() }
+		'ctx_open_with' { state.close_context_menu(); state.open_selected_with() }
+		'ctx_open_vscode' { state.close_context_menu(); state.open_selected_vscode() }
+		'ctx_reveal' { state.close_context_menu(); state.reveal_selected_explorer(false) }
+		'ctx_reveal_dir' { state.close_context_menu(); state.reveal_selected_explorer(true) }
+		'ctx_term' { state.close_context_menu(); state.launch_terminal() }
+		'ctx_copy_other' { state.close_context_menu(); state.batch_enqueue_copy() }
+		'ctx_move_other' { state.close_context_menu(); state.batch_enqueue_move() }
+		'ctx_duplicate' { state.close_context_menu(); state.duplicate_selected_here() }
+		'ctx_zip' { state.close_context_menu(); state.compress_selected_to_zip() }
+		'ctx_extract_here' { state.close_context_menu(); state.extract_selected_archive(false) }
+		'ctx_extract_other' { state.close_context_menu(); state.extract_selected_archive(true) }
+		'ctx_rename' { state.close_context_menu(); state.open_rename_modal() }
+		'ctx_batch_rename' { state.close_context_menu(); state.open_batch_rename_modal() }
+		'ctx_copy_path' {
+			state.close_context_menu()
+			if sel := state.active_pane_ref().selected_entry() {
+				ui.set_clipboard_text(sel.path)
+				state.status = 'Copied path to clipboard: ${sel.path}'
+			}
+		}
+		'ctx_copy_name' {
+			state.close_context_menu()
+			if sel := state.active_pane_ref().selected_entry() {
+				ui.set_clipboard_text(sel.name)
+				state.status = 'Copied name to clipboard: ${sel.name}'
+			}
+		}
+		'ctx_add_tag' { state.close_context_menu(); state.open_add_tag_modal() }
+		'ctx_hash' { state.close_context_menu(); state.compute_selected_hash(); state.inspector_tab = .inspector }
+		'ctx_pin' { state.close_context_menu(); state.pin_current_dir(state.active_pane) }
+		'ctx_delete' { state.close_context_menu(); state.batch_enqueue_delete() }
+		'ctx_mkdir' { state.close_context_menu(); state.open_new_folder_modal() }
+		'ctx_newfile' { state.close_context_menu(); state.open_new_file_modal() }
+		'ctx_select_all' { state.close_context_menu(); state.select_all_active() }
+		'ctx_refresh' { state.close_context_menu(); state.navigate(state.active_pane, state.active_pane_ref().path, false) }
 		'ops_run_all' { state.run_queue() }
 		'ops_undo', 'tl_undo_0' { state.undo_last_op() }
 		'ops_redo', 'tl_redo_0' { state.redo_last_op() }
@@ -960,7 +1093,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 		}
 		'global_search_input', 'global_search_submit', 'global_search_go' {
 			q := ui.text('global_search_input')
-			state.run_search(q)
+			state.run_search_with_facets(q)
 		}
 		else {
 			handle_dynamic_event(mut state, id)
@@ -982,11 +1115,20 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 		'cmd_toggle_view' { state.toggle_view_mode(state.active_pane) }
 		'cmd_pin_dir' { state.pin_current_dir(state.active_pane) }
 		'cmd_new_folder' { state.open_new_folder_modal() }
+		'cmd_new_file' { state.open_new_file_modal() }
 		'cmd_rename' { state.open_rename_modal() }
+		'cmd_batch_rename' { state.open_batch_rename_modal() }
+		'cmd_select_all' { state.select_all_active() }
+		'cmd_zip' { state.compress_selected_to_zip() }
+		'cmd_extract_here' { state.extract_selected_archive(false) }
+		'cmd_extract_other' { state.extract_selected_archive(true) }
+		'cmd_open_default' { state.open_selected_default() }
+		'cmd_open_vscode' { state.open_selected_vscode() }
+		'cmd_reveal_explorer' { state.reveal_selected_explorer(false) }
 		'cmd_add_tag' { state.open_add_tag_modal() }
-		'cmd_copy' { state.enqueue_copy_to_other() }
-		'cmd_move' { state.enqueue_move_to_other() }
-		'cmd_delete' { state.enqueue_delete_selected() }
+		'cmd_copy' { state.batch_enqueue_copy() }
+		'cmd_move' { state.batch_enqueue_move() }
+		'cmd_delete' { state.batch_enqueue_delete() }
 		'cmd_run_queue' { state.run_queue() }
 		'cmd_undo' { state.undo_last_op() }
 		'cmd_redo' { state.redo_last_op() }
@@ -1021,6 +1163,21 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		state.close_tab(id[8..].int())
 	} else if id.starts_with('sb_tag_') {
 		state.set_tag_filter(id[7..])
+	} else if id.starts_with('left_chk_') {
+		idx := id[9..].int()
+		if idx >= 0 && idx < state.left.filtered.len {
+			state.active_pane = .left
+			state.toggle_select_path(state.left.filtered[idx].path)
+		}
+	} else if id.starts_with('right_chk_') {
+		idx := id[10..].int()
+		if idx >= 0 && idx < state.right.filtered.len {
+			state.active_pane = .right
+			state.toggle_select_path(state.right.filtered[idx].path)
+		}
+	} else if id.starts_with('facet_') {
+		fv := id[6..]
+		state.set_search_facet(if fv == 'all' { '' } else { fv })
 	} else if id.starts_with('left_row_') {
 		idx := id[9..].int()
 		if state.active_pane == .left && state.left.selected_idx == idx {
@@ -1126,7 +1283,7 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 	} else if id.starts_with('saved_q_') {
 		idx := id[8..].int()
 		if idx >= 0 && idx < state.saved_searches.len {
-			state.run_search(state.saved_searches[idx])
+			state.run_search_with_facets(state.saved_searches[idx])
 		}
 	} else if id.starts_with('plugin_toggle_') {
 		state.toggle_plugin(id[14..])
@@ -1147,17 +1304,129 @@ pub fn handle_scroll(mut state app.AppState, id string) {
 	}
 }
 
-// handle_key_event wires keyboard-first navigation & global shortcuts (§1.1).
-pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
-	if ev.code == .escape && state.modal != .none {
-		ui.consume_key()
-		state.close_modal()
+// handle_mouse_button powers draggable pane splitters & right-click context menus.
+pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64, y f64) {
+	win := ui.bounds()
+	w := math.max(960.0, win.width)
+	h := math.max(640.0, win.height)
+	top_h := 50.0
+	status_h := 30.0
+	body_y := top_h + 7.0
+	body_h := math.max(300.0, h - top_h - status_h - 15.0)
+	side_w := math.max(150.0, math.min(360.0, state.side_w))
+	insp_w := math.max(220.0, math.min(460.0, state.insp_w))
+	center_x := side_w + 14.0
+	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
+
+	// Right-click opens feature-rich floating context menu
+	if button == 1 && down && state.modal == .none {
+		if x >= center_x && x <= center_x + center_w && y >= body_y && y <= body_y + body_h && state.mode == .browser {
+			tab_bar_h := 28.0
+			gap := 7.0
+			dock_h := if state.show_bottom_dock && body_h > 440 {
+				math.max(116.0, math.min(320.0, state.dock_h))
+			} else {
+				0.0
+			}
+			pane_split_x := center_x + (center_w - gap) * math.max(0.25, math.min(0.75, state.pane_split))
+			state.active_pane = if x < pane_split_x { .left } else { .right }
+			// If clicking inside list viewport, auto-focus row under pointer
+			pane := state.active_pane_ref()
+			row_top := body_y + tab_bar_h + 4.0 + 34.0 + 30.0 + (if pane.view_mode == .list { 23.0 } else { 0.0 })
+			row_bot := body_y + body_h - dock_h - (if dock_h > 0 { gap } else { 0.0 }) - 24.0
+			if pane.view_mode == .list && y >= row_top && y <= row_bot {
+				row_h := if state.density == .compact { 26.0 } else { 33.0 }
+				idx := pane.scroll_offset + int((y - row_top) / row_h)
+				if idx >= 0 && idx < pane.filtered.len {
+					state.select_row(state.active_pane, idx)
+				}
+			}
+		}
+		state.open_context_menu(x, y)
 		ui.refresh()
 		return
 	}
 
+	// Left press starts splitter dragging if over any divider handle
+	if button == 0 && down {
+		if math.abs(x - (side_w + 11.0)) <= 6.0 && y >= body_y && y <= body_y + body_h {
+			state.drag_split = 'side'
+			return
+		}
+		if math.abs(x - (w - insp_w - 11.0)) <= 6.0 && y >= body_y && y <= body_y + body_h {
+			state.drag_split = 'insp'
+			return
+		}
+		if state.mode == .browser && x >= center_x && x <= center_x + center_w && y >= body_y + 32.0 && y <= body_y + body_h {
+			dock_h := if state.show_bottom_dock && body_h > 440 {
+				math.max(116.0, math.min(320.0, state.dock_h))
+			} else {
+				0.0
+			}
+			gap := 7.0
+			pane_split_x := center_x + (center_w - gap) * math.max(0.25, math.min(0.75, state.pane_split)) + gap / 2.0
+			dock_split_y := body_y + body_h - dock_h - gap / 2.0
+			if dock_h > 0 && math.abs(y - dock_split_y) <= 6.0 {
+				state.drag_split = 'dock'
+				return
+			}
+			if math.abs(x - pane_split_x) <= 6.0 && y < dock_split_y {
+				state.drag_split = 'pane'
+				return
+			}
+		}
+	}
+
+	// Left release ends splitter drag and persists layout widths
+	if button == 0 && !down && state.drag_split.len > 0 {
+		state.end_splitter_drag()
+		ui.refresh()
+	}
+}
+
+// handle_pointer_move smoothly updates active splitter drag dimensions.
+pub fn handle_pointer_move(mut state app.AppState, x f64, y f64) {
+	if state.drag_split.len == 0 {
+		return
+	}
+	win := ui.bounds()
+	state.update_splitter_drag(x, y, math.max(960.0, win.width), math.max(640.0, win.height))
+	ui.request_refresh()
+}
+
+// handle_key_event wires keyboard-first navigation & global shortcuts (§1.1).
+pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
+	if ev.code == .escape {
+		if state.ctx_open {
+			ui.consume_key()
+			state.close_context_menu()
+			ui.refresh()
+			return
+		}
+		if state.modal != .none {
+			ui.consume_key()
+			state.close_modal()
+			ui.refresh()
+			return
+		}
+		if state.selected_count() > 0 {
+			ui.consume_key()
+			state.clear_selection()
+			ui.refresh()
+			return
+		}
+	}
+
 	if ev.ctrl || ev.cmd {
 		match ev.code {
+			.a {
+				if state.modal == .none {
+					ui.consume_key()
+					state.select_all_active()
+					ui.refresh()
+					return
+				}
+			}
 			.k {
 				ui.consume_key()
 				if state.modal == .command_palette {

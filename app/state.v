@@ -1,5 +1,6 @@
 module app
 
+import math
 import os
 import sync
 import time
@@ -12,7 +13,9 @@ import plugins
 pub enum ModalKind {
 	none
 	new_folder
+	new_file
 	rename
+	batch_rename
 	add_tag
 	command_palette
 }
@@ -83,7 +86,9 @@ pub mut:
 	high_contrast    bool
 	active_tag       string // '' = all categories; 'dir'/'media'/'code'/'archive'/'link' filters pane
 	custom_tags      map[string][]string
+	selected_paths   map[string]bool
 	search_query     string
+	search_facet     string // '' | 'code' | 'media' | 'archive' | 'docs' | 'big1m' | 'big100m'
 	search_results   []domain.Entry
 	saved_searches   []string
 	dup_summary      string
@@ -108,12 +113,22 @@ pub mut:
 	preview_text     string
 	preview_hash     string
 	preview_img_path string
+	preview_img_meta string
+	preview_ext      string
 	backdrop_path    string
 	icon_path        string
 	status           string = 'ATLAS online — Demo MemoryFS active · Ctrl+K for Command Palette.'
 	modal            ModalKind
 	modal_input      string
 	palette_query    string
+	ctx_open         bool
+	ctx_x            f64
+	ctx_y            f64
+	side_w           f64 = 204.0
+	insp_w           f64 = 288.0
+	dock_h           f64 = 174.0
+	pane_split       f64 = 0.50
+	drag_split       string // '' | 'side' | 'insp' | 'pane' | 'dock'
 }
 
 pub fn new_demo_state() &AppState {
@@ -124,8 +139,9 @@ pub fn new_demo_state() &AppState {
 		engine:      ops.new_engine()
 		telemetry:   fs.new_telemetry()
 		watcher:     fs.new_watcher()
-		volumes:     mem.volumes()
-		custom_tags: map[string][]string{}
+		volumes:        mem.volumes()
+		custom_tags:    map[string][]string{}
+		selected_paths: map[string]bool{}
 		bookmarks:   [
 			domain.Bookmark{ label: 'ATLAS Project', path: 'D:/Dev/Projects/ATLAS', tag: 'code' },
 			domain.Bookmark{ label: 'Textures PBR', path: 'E:/Assets/Textures', tag: 'media' },
@@ -167,8 +183,9 @@ pub fn new_local_state() &AppState {
 		engine:      ops.new_engine()
 		telemetry:   fs.new_telemetry()
 		watcher:     fs.new_watcher()
-		volumes:     local.volumes()
-		custom_tags: map[string][]string{}
+		volumes:        local.volumes()
+		custom_tags:    map[string][]string{}
+		selected_paths: map[string]bool{}
 		bookmarks:   [
 			domain.Bookmark{ label: 'Workspace', path: start, tag: 'code' },
 			domain.Bookmark{ label: 'Parent Dir', path: parent, tag: 'dir' },
@@ -213,7 +230,16 @@ pub fn palette_commands(state &AppState) []PaletteCommand {
 		PaletteCommand{ id: 'cmd_toggle_view', title: 'Toggle Grid / List view in active pane', shortcut: 'Ctrl+G', group: 'VIEW' },
 		PaletteCommand{ id: 'cmd_pin_dir', title: 'Pin active folder to Workspaces', shortcut: '', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_new_folder', title: 'New folder in active pane', shortcut: 'F7', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_new_file', title: 'New empty file in active pane', shortcut: '', group: 'FILE' },
 		PaletteCommand{ id: 'cmd_rename', title: 'Rename selected item', shortcut: 'F2', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_batch_rename', title: 'Batch rename pattern builder', shortcut: '', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_select_all', title: 'Select all items in active pane', shortcut: 'Ctrl+A', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_zip', title: 'Compress selected to .zip archive', shortcut: '', group: 'ARCH' },
+		PaletteCommand{ id: 'cmd_extract_here', title: 'Extract selected archive here', shortcut: '', group: 'ARCH' },
+		PaletteCommand{ id: 'cmd_extract_other', title: 'Extract archive to opposite pane', shortcut: '', group: 'ARCH' },
+		PaletteCommand{ id: 'cmd_open_default', title: 'Open selected in default OS app', shortcut: '', group: 'OS' },
+		PaletteCommand{ id: 'cmd_open_vscode', title: 'Open selected in VS Code', shortcut: '', group: 'OS' },
+		PaletteCommand{ id: 'cmd_reveal_explorer', title: 'Reveal selected in Windows Explorer', shortcut: '', group: 'OS' },
 		PaletteCommand{ id: 'cmd_add_tag', title: 'Add tag to selected item', shortcut: '', group: 'INFO' },
 		PaletteCommand{ id: 'cmd_copy', title: 'Queue copy to opposite pane', shortcut: 'F5', group: 'FILE' },
 		PaletteCommand{ id: 'cmd_move', title: 'Queue move to opposite pane', shortcut: 'F6', group: 'FILE' },
@@ -446,6 +472,32 @@ pub fn (s &AppState) other_pane_ref() &PaneState {
 
 pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history bool) {
 	mut pane := if side == .left { &s.left } else { &s.right }
+	// Support true in-app browsing inside .zip/.7z/.tar.gz archives (path format: archive.zip::subdir)
+	if !s.using_demo && path.contains('::') {
+		arc_path := path.all_before('::')
+		inner := path.all_after('::')
+		arc_entries := fs.list_archive_dir(arc_path, inner, 300) or {
+			pane.error_msg = err.msg()
+			s.status = 'Archive error: ${err.msg()}'
+			return
+		}
+		pane.error_msg = ''
+		pane.path = path.replace('\\', '/')
+		pane.entries = arc_entries
+		pane.scroll_offset = 0
+		pane.selected_idx = 0
+		if push_history {
+			if pane.history_pos + 1 < pane.history.len {
+				pane.history = pane.history[..pane.history_pos + 1].clone()
+			}
+			pane.history << pane.path
+			pane.history_pos = pane.history.len - 1
+		}
+		s.apply_filter(side)
+		s.sync_active_tab()
+		s.status = 'Archive VFS: ${arc_entries.len} item(s) in ${inner}'
+		return
+	}
 	entries := s.provider.list(path) or {
 		pane.error_msg = err.msg()
 		s.status = 'Cannot open ${path}: ${err.msg()}'
@@ -661,6 +713,8 @@ pub fn (mut s AppState) activate_selected(side domain.PaneSide) {
 	entry := pane.selected_entry() or { return }
 	if entry.kind == .dir {
 		s.navigate(side, entry.path, true)
+	} else if !s.using_demo && entry.kind == .archive {
+		s.navigate(side, '${entry.path}::', true)
 	} else if entry.kind == .symlink && entry.target.len > 0 {
 		s.navigate(side, entry.target, true)
 	} else {
@@ -672,6 +726,18 @@ pub fn (mut s AppState) activate_selected(side domain.PaneSide) {
 
 pub fn (mut s AppState) go_up(side domain.PaneSide) {
 	pane := if side == .left { &s.left } else { &s.right }
+	if pane.path.contains('::') {
+		arc_path := pane.path.all_before('::')
+		inner := pane.path.all_after('::').trim_right('/')
+		if inner.len == 0 {
+			s.navigate(side, domain.parent_path(arc_path), true)
+		} else if inner.contains('/') {
+			s.navigate(side, '${arc_path}::${inner.all_before_last('/')}', true)
+		} else {
+			s.navigate(side, '${arc_path}::', true)
+		}
+		return
+	}
 	parent := domain.parent_path(pane.path)
 	if parent != pane.path {
 		s.navigate(side, parent, true)
@@ -771,6 +837,20 @@ pub fn (mut s AppState) confirm_modal(input string) {
 			s.engine.run_job_by_id(job.id, mut s.provider)
 			s.reload_both()
 			s.status = 'Created folder "${trimmed}" (#${job.id})'
+		}
+		.new_file {
+			if trimmed.len == 0 {
+				s.status = 'Filename cannot be empty.'
+				return
+			}
+			s.create_empty_file(trimmed)
+		}
+		.batch_rename {
+			if trimmed.len == 0 {
+				s.status = 'Rename pattern cannot be empty.'
+				return
+			}
+			s.apply_batch_rename(trimmed)
 		}
 		.rename {
 			entry := s.active_pane_ref().selected_entry() or {
@@ -921,6 +1001,10 @@ pub fn (mut s AppState) apply_persisted_config() {
 	s.show_hidden = cfg.show_hidden
 	s.use_trash = cfg.use_trash
 	s.density = if cfg.compact_density { .compact } else { .comfortable }
+	s.side_w = cfg.side_w
+	s.insp_w = cfg.insp_w
+	s.dock_h = cfg.dock_h
+	s.pane_split = cfg.pane_split
 	if mut s.provider is fs.LocalFS {
 		s.provider.use_trash = cfg.use_trash
 	}
@@ -934,6 +1018,10 @@ pub fn (s &AppState) persist_config() {
 		show_hidden:      s.show_hidden
 		use_trash:        s.use_trash
 		compact_density:  s.density == .compact
+		side_w:           s.side_w
+		insp_w:           s.insp_w
+		dock_h:           s.dock_h
+		pane_split:       s.pane_split
 	}) or {}
 }
 
@@ -1061,6 +1149,34 @@ pub fn (mut s AppState) rebuild_index() {
 	s.status = 'Indexed ${s.indexed_count} entries (${mode_lbl}) in ${ms} ms.'
 }
 
+pub fn (mut s AppState) update_splitter_drag(x f64, y f64, win_w f64, win_h f64) {
+	match s.drag_split {
+		'side' {
+			s.side_w = math.max(150.0, math.min(360.0, x - 11.0))
+		}
+		'insp' {
+			s.insp_w = math.max(220.0, math.min(460.0, win_w - x - 11.0))
+		}
+		'pane' {
+			center_x := s.side_w + 14.0
+			center_w := math.max(400.0, win_w - s.side_w - s.insp_w - 28.0)
+			s.pane_split = math.max(0.25, math.min(0.75, (x - center_x) / center_w))
+		}
+		'dock' {
+			status_h := 30.0
+			s.dock_h = math.max(116.0, math.min(320.0, win_h - status_h - 8.0 - y))
+		}
+		else {}
+	}
+}
+
+pub fn (mut s AppState) end_splitter_drag() {
+	if s.drag_split.len > 0 {
+		s.drag_split = ''
+		s.persist_config()
+	}
+}
+
 pub fn (mut s AppState) toggle_recycle_bin() {
 	s.use_trash = !s.use_trash
 	if mut s.provider is fs.LocalFS {
@@ -1175,10 +1291,13 @@ pub fn (mut s AppState) toggle_plugin(id string) {
 
 pub fn (mut s AppState) refresh_preview() {
 	s.preview_img_path = ''
+	s.preview_img_meta = ''
+	s.preview_ext = ''
 	entry := s.active_pane_ref().selected_entry() or {
 		s.preview_text = 'Select a file or folder to inspect.'
 		return
 	}
+	s.preview_ext = entry.extension
 	if entry.kind == .dir {
 		s.preview_text = 'Directory: ${entry.path}\nItems: ${entry.item_count}\nModified: ${entry.formatted_modified()}'
 		return
@@ -1201,7 +1320,11 @@ pub fn (mut s AppState) refresh_preview() {
 	}
 	if !s.using_demo && entry.extension in ['png', 'jpg', 'jpeg', 'bmp', 'gif'] && os.exists(entry.path) {
 		s.preview_img_path = entry.path
-		s.preview_text = 'Image: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nModified: ${entry.formatted_modified()}'
+		if m := fs.read_image_meta(entry.path) {
+			s.preview_img_meta = m.detail
+		}
+		meta_line := if s.preview_img_meta.len > 0 { '\n${s.preview_img_meta}' } else { '' }
+		s.preview_text = 'Image: ${entry.name}${meta_line}\nSize: ${domain.format_bytes(entry.size)}\nModified: ${entry.formatted_modified()}'
 		return
 	}
 	if domain.is_text_ext(entry.extension) || s.using_demo {

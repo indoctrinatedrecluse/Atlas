@@ -6,22 +6,33 @@ import domain
 import app
 
 // build_browser_mode renders Mockup 4 bottom's signature workstation layout:
-// Multi-tab bar + dual independent panes (Grid/List!) + 3-card bottom insight dock.
+// Multi-tab bar + dual independent panes (Grid/List!) + draggable splitters + 3-card bottom insight dock.
 pub fn build_browser_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Element {
 	tab_bar_h := 28.0
-	dock_h := if state.show_bottom_dock && bounds.height > 460 { 174.0 } else { 0.0 }
+	dock_h := if state.show_bottom_dock && bounds.height > 440 {
+		math.max(116.0, math.min(320.0, state.dock_h))
+	} else {
+		0.0
+	}
 	gap := 7.0
 	top_y := tab_bar_h + 4.0
 	top_h := math.max(150.0, bounds.height - top_y - dock_h - if dock_h > 0 { gap } else { 0.0 })
-	pane_w := math.max(200.0, (bounds.width - gap) / 2.0)
+	split := math.max(0.25, math.min(0.75, state.pane_split))
+	pane_w := math.max(200.0, math.min(bounds.width - gap - 200.0, (bounds.width - gap) * split))
+	pane_drag := state.drag_split == 'pane'
+	dock_drag := state.drag_split == 'dock'
 
 	mut children := [
 		build_tab_bar(state, ui.rect(0, 0, bounds.width, tab_bar_h), p),
-		build_pane('left', .left, state.left, state.active_pane == .left, state.density, state.using_demo, ui.rect(0, top_y, pane_w, top_h), p),
-		build_pane('right', .right, state.right, state.active_pane == .right, state.density, state.using_demo, ui.rect(pane_w + gap, top_y, bounds.width - pane_w - gap, top_h), p),
+		build_pane('left', .left, state.left, state.active_pane == .left, state.selected_paths, state.density, state.using_demo, ui.rect(0, top_y, pane_w, top_h), p),
+		// Draggable vertical pane divider handle
+		ui.view('split_pane', ui.rect(pane_w + 1.0, top_y + 10.0, gap - 2.0, top_h - 20.0), box_flat(if pane_drag { p.cyan } else { p.border_soft }, 2), []ui.Element{}),
+		build_pane('right', .right, state.right, state.active_pane == .right, state.selected_paths, state.density, state.using_demo, ui.rect(pane_w + gap, top_y, bounds.width - pane_w - gap, top_h), p),
 	]
 
 	if dock_h > 0 {
+		// Draggable horizontal bottom-dock divider handle
+		children << ui.view('split_dock', ui.rect(18.0, top_y + top_h + 1.0, math.max(40.0, bounds.width - 36.0), gap - 2.0), box_flat(if dock_drag { p.yellow } else { p.border_soft }, 2), []ui.Element{})
 		children << build_bottom_dock(state, ui.rect(0, top_y + top_h + gap, bounds.width, dock_h), p)
 	}
 
@@ -81,7 +92,7 @@ fn build_tab_bar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 	return ui.view('tab_bar', frame, box_flat_transparent(), kids)
 }
 
-fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active bool, density domain.ViewDensity, using_demo bool, frame ui.Rect, p Palette) ui.Element {
+fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active bool, multi_sel map[string]bool, density domain.ViewDensity, using_demo bool, frame ui.Rect, p Palette) ui.Element {
 	border_col := if is_active { p.border_focus } else { p.border }
 	header_h := 34.0
 	filter_h := 30.0
@@ -214,57 +225,89 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 			border_top:    1
 			border_bottom: 1
 		}, [
-			sort_header('${prefix}_sort_name', 'NAME', pane.sort_field == .name, pane.sort_dir, ui.rect(24, 1, name_w, 20), p),
+			sort_header('${prefix}_sort_name', 'NAME', pane.sort_field == .name, pane.sort_dir, ui.rect(44, 1, math.max(70.0, name_w - 20), 20), p),
 			sort_header('${prefix}_sort_kind', 'TYPE', pane.sort_field == .kind, pane.sort_dir, ui.rect(type_x - 2, 1, 46, 20), p),
 			sort_header('${prefix}_sort_size', 'SIZE', pane.sort_field == .size, pane.sort_dir, ui.rect(size_x - 2, 1, 64, 20), p),
 			sort_header('${prefix}_sort_mod', 'MODIFIED', pane.sort_field == .modified, pane.sort_dir, ui.rect(mod_x - 2, 1, mod_w, 20), p),
 		])
 
-		kids << build_list_viewport(prefix, pane, density, ui.rect(1, list_y, frame.width - 2, list_h), p)
+		kids << build_list_viewport(prefix, pane, multi_sel, density, ui.rect(1, list_y, frame.width - 2, list_h), p)
 	} else {
-		kids << build_grid_viewport(prefix, pane, using_demo, ui.rect(1, list_y, frame.width - 2, list_h), p)
+		kids << build_grid_viewport(prefix, pane, multi_sel, using_demo, ui.rect(1, list_y, frame.width - 2, list_h), p)
 	}
 
-	// Footer strip
+	// Footer strip (+ batch action badges when multi-selected!)
 	mut dir_cnt := 0
 	mut file_cnt := 0
+	mut pane_sel_n := 0
 	for e in pane.filtered {
 		if e.kind == .dir { dir_cnt++ } else { file_cnt++ }
+		if multi_sel[e.path] { pane_sel_n++ }
 	}
-	sel_info := if e := pane.selected_entry() { text_trunc(e.name, 20) } else { '—' }
-	kids << ui.view('${prefix}_footer', ui.rect(1, frame.height - footer_h, frame.width - 2, footer_h - 1), ui.BoxStyle{
-		bg:           p.bg_panel
-		border_color: p.border_soft
-		border_top:   1
-	}, [
-		ui.label('${prefix}_ft_count', '${dir_cnt}d · ${file_cnt}f · ${domain.format_bytes(pane.total_size())}', ui.rect(8, 4, 178, 16), ui.TextStyle{
+	sel_info := if e := pane.selected_entry() { text_trunc(e.name, 16) } else { '—' }
+	mut foot_kids := [
+		ui.label('${prefix}_ft_count', '${dir_cnt}d · ${file_cnt}f · ${domain.format_bytes(pane.total_size())}', ui.rect(8, 4, 152, 16), ui.TextStyle{
 			color:       p.ink_muted
 			size:        9
 			font_family: mono_font
 		}),
-		ui.label('${prefix}_ft_sel', sel_info, ui.rect(188, 4, math.max(30.0, frame.width - 256), 16), ui.TextStyle{
+	]
+	if pane_sel_n > 0 && frame.width > 340 {
+		foot_kids << ui.label('${prefix}_ft_ms', '${pane_sel_n} SEL', ui.rect(162, 4, 42, 16), ui.TextStyle{
+			color:       p.cyan
+			size:        8
+			font_family: mono_font
+			bold:        true
+		})
+		foot_kids << ui.button('${prefix}_batch_zip', 'ZIP', ui.rect(206, 2, 32, 19), box_bordered(p.bg_panel_alt, p.amber, 3, 1), ui.TextStyle{
+			color:       p.amber
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		})
+		foot_kids << ui.button('${prefix}_batch_ren', 'B-REN', ui.rect(240, 2, 44, 19), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
+			color:       p.cyan
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		})
+		foot_kids << ui.button('${prefix}_sel_clr', 'CLR', ui.rect(286, 2, 30, 19), box_bordered(p.bg_panel_alt, p.border, 3, 1), ui.TextStyle{
+			color:       p.ink_muted
+			size:        8
+			font_family: mono_font
+			align:       .center
+		})
+	} else {
+		foot_kids << ui.label('${prefix}_ft_sel', sel_info, ui.rect(164, 4, math.max(30.0, frame.width - 236), 16), ui.TextStyle{
 			color: p.yellow
 			size:  9
 			bold:  true
-		}),
-		ui.button('${prefix}_pg_up', 'Pg-', ui.rect(frame.width - 66, 2, 29, 19), box_bordered(p.bg_panel_alt, p.border, 3, 1), ui.TextStyle{
-			color:       p.ink_muted
-			size:        8
-			font_family: mono_font
-			align:       .center
-		}),
-		ui.button('${prefix}_pg_dn', 'Pg+', ui.rect(frame.width - 35, 2, 29, 19), box_bordered(p.bg_panel_alt, p.border, 3, 1), ui.TextStyle{
-			color:       p.ink_muted
-			size:        8
-			font_family: mono_font
-			align:       .center
-		}),
-	])
+		})
+	}
+	foot_kids << ui.button('${prefix}_pg_up', 'Pg-', ui.rect(frame.width - 66, 2, 29, 19), box_bordered(p.bg_panel_alt, p.border, 3, 1), ui.TextStyle{
+		color:       p.ink_muted
+		size:        8
+		font_family: mono_font
+		align:       .center
+	})
+	foot_kids << ui.button('${prefix}_pg_dn', 'Pg+', ui.rect(frame.width - 35, 2, 29, 19), box_bordered(p.bg_panel_alt, p.border, 3, 1), ui.TextStyle{
+		color:       p.ink_muted
+		size:        8
+		font_family: mono_font
+		align:       .center
+	})
+	kids << ui.view('${prefix}_footer', ui.rect(1, frame.height - footer_h, frame.width - 2, footer_h - 1), ui.BoxStyle{
+		bg:           p.bg_panel
+		border_color: p.border_soft
+		border_top:   1
+	}, foot_kids)
 
 	return cyber_panel('${prefix}_pane', frame, border_col, if is_active { p.yellow } else { p.cyan }, 0.72, p, kids)
 }
 
-fn build_list_viewport(prefix string, pane app.PaneState, density domain.ViewDensity, frame ui.Rect, p Palette) ui.Element {
+fn build_list_viewport(prefix string, pane app.PaneState, multi_sel map[string]bool, density domain.ViewDensity, frame ui.Rect, p Palette) ui.Element {
 	row_h := if density == .compact { 26.0 } else { 33.0 }
 	name_w := math.max(90.0, frame.width - 208.0)
 	type_x := 28.0 + name_w
@@ -295,7 +338,10 @@ fn build_list_viewport(prefix string, pane app.PaneState, density domain.ViewDen
 			e := pane.filtered[idx]
 			ry := f64(idx - start) * row_h
 			selected := idx == pane.selected_idx
-			row_bg := if selected {
+			checked := multi_sel[e.path]
+			row_bg := if checked {
+				p.cyan_dim
+			} else if selected {
 				p.bg_row_active
 			} else if idx % 2 == 1 {
 				p.bg_panel
@@ -308,17 +354,25 @@ fn build_list_viewport(prefix string, pane app.PaneState, density domain.ViewDen
 				domain.format_bytes(e.size)
 			}
 			icon_y := (row_h - 14.0) / 2.0
+			chk_y := (row_h - 14.0) / 2.0
 			row_els << ui.button_view('${prefix}_row_${idx}', ui.rect(2, ry, frame.width - 6, row_h - 1), ui.BoxStyle{
 				bg:           row_bg
 				radius:       2
-				border_color: if selected { p.yellow } else { 0x000000 }
-				border_left:  if selected { 3.0 } else { 0.0 }
+				border_color: if checked { p.cyan } else if selected { p.yellow } else { 0x000000 }
+				border_left:  if checked || selected { 3.0 } else { 0.0 }
 			}, [
-				entry_icon('${prefix}_ri_${idx}', e, ui.rect(8, icon_y, 14, 14), if selected { p.yellow } else { p.entry_color(e) }),
-				ui.label('${prefix}_rn_${idx}', text_trunc(e.name, 34), ui.rect(26, 2, name_w - 4, row_h - 5), ui.TextStyle{
-					color: if selected { p.yellow } else { p.ink }
+				ui.button('${prefix}_chk_${idx}', if checked { 'x' } else { '' }, ui.rect(7, chk_y, 14, 14), box_bordered(if checked { p.cyan } else { p.bg_root }, if checked { p.cyan } else { p.border_soft }, 2, 1), ui.TextStyle{
+					color:       p.on_accent
+					size:        8
+					font_family: mono_font
+					bold:        true
+					align:       .center
+				}),
+				entry_icon('${prefix}_ri_${idx}', e, ui.rect(26, icon_y, 14, 14), if checked { p.cyan } else if selected { p.yellow } else { p.entry_color(e) }),
+				ui.label('${prefix}_rn_${idx}', text_trunc(e.name, 30), ui.rect(44, 2, math.max(50.0, name_w - 22), row_h - 5), ui.TextStyle{
+					color: if checked { p.cyan } else if selected { p.yellow } else { p.ink }
 					size:  11
-					bold:  selected || e.kind == .dir
+					bold:  checked || selected || e.kind == .dir
 				}),
 				ui.view('${prefix}_rtb_${idx}', ui.rect(type_x - 2, (row_h - 16.0) / 2.0, 42, 16), box_flat(p.badge_bg(e), 3), [
 					ui.label('${prefix}_rt_${idx}', domain.kind_badge(e), ui.rect(0, 0, 42, 16), ui.TextStyle{
@@ -349,7 +403,7 @@ fn build_list_viewport(prefix string, pane app.PaneState, density domain.ViewDen
 }
 
 // build_grid_viewport renders Mockup 4 bottom's signature glowing folder & thumbnail cards!
-fn build_grid_viewport(prefix string, pane app.PaneState, using_demo bool, frame ui.Rect, p Palette) ui.Element {
+fn build_grid_viewport(prefix string, pane app.PaneState, multi_sel map[string]bool, using_demo bool, frame ui.Rect, p Palette) ui.Element {
 	pad := 8.0
 	gap := 8.0
 	cols := math.max(2, int((frame.width - pad * 2 + gap) / 106.0))
@@ -382,8 +436,9 @@ fn build_grid_viewport(prefix string, pane app.PaneState, using_demo bool, frame
 			cx := pad + f64(col) * (card_w + gap)
 			cy := pad + f64(row) * (card_h + gap)
 			selected := i == pane.selected_idx
-			accent := if selected { p.yellow } else { p.entry_color(e) }
-			card_bg := if selected { p.bg_row_active } else { p.bg_surface_hi }
+			checked := multi_sel[e.path]
+			accent := if checked { p.cyan } else if selected { p.yellow } else { p.entry_color(e) }
+			card_bg := if checked { p.cyan_dim } else if selected { p.bg_row_active } else { p.bg_surface_hi }
 			sub_txt := if e.kind == .dir {
 				if e.item_count > 0 && e.size > 0 { '${e.item_count} it · ${domain.format_bytes(e.size)}' } else if e.item_count > 0 { '${e.item_count} items' } else { 'folder' }
 			} else {
@@ -414,18 +469,25 @@ fn build_grid_viewport(prefix string, pane app.PaneState, using_demo bool, frame
 				bg:            card_bg
 				radius:        5
 				opacity:       if p.effects { 0.76 } else { 1.0 }
-				border_color:  if selected { p.yellow } else { p.border_soft }
-				border_left:   if selected { 1.5 } else { 1.0 }
-				border_top:    if selected { 1.5 } else { 1.0 }
-				border_right:  if selected { 1.5 } else { 1.0 }
-				border_bottom: if selected { 1.5 } else { 1.0 }
-				shadow:        if p.effects && selected { ui.BoxShadow{ color: p.yellow, opacity: 0.30, blur: 10.0 } } else { ui.BoxShadow{} }
+				border_color:  if checked { p.cyan } else if selected { p.yellow } else { p.border_soft }
+				border_left:   if checked || selected { 1.5 } else { 1.0 }
+				border_top:    if checked || selected { 1.5 } else { 1.0 }
+				border_right:  if checked || selected { 1.5 } else { 1.0 }
+				border_bottom: if checked || selected { 1.5 } else { 1.0 }
+				shadow:        if p.effects && (checked || selected) { ui.BoxShadow{ color: accent, opacity: 0.30, blur: 10.0 } } else { ui.BoxShadow{} }
 			}, [
 				visual,
+				ui.button('${prefix}_chk_${i}', if checked { 'x' } else { '' }, ui.rect(5, 5, 14, 14), box_bordered(if checked { p.cyan } else { p.bg_root }, if checked { p.cyan } else { p.border_soft }, 2, 1), ui.TextStyle{
+					color:       p.on_accent
+					size:        8
+					font_family: mono_font
+					bold:        true
+					align:       .center
+				}),
 				ui.label('${prefix}_rn_${i}', text_trunc(e.name, 16), ui.rect(3, 56, card_w - 6, 17), ui.TextStyle{
-					color: if selected { p.yellow } else { p.ink }
+					color: if checked { p.cyan } else if selected { p.yellow } else { p.ink }
 					size:  9
-					bold:  selected || e.kind == .dir
+					bold:  checked || selected || e.kind == .dir
 					align: .center
 				}),
 				ui.label('${prefix}_rs_${i}', sub_txt, ui.rect(4, 73, card_w - 8, 13), ui.TextStyle{
