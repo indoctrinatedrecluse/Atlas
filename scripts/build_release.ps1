@@ -50,6 +50,16 @@ Copy-Item "$assets\cyber_bg.jpg" $distAssets -Force
 Copy-Item "$assets\atlas_icon.png" $distAssets -Force
 Copy-Item "$assets\atlas.ico" $distAssets -Force
 
+# Package sample out-of-process plugin (manifest + compiled JSON-RPC entrypoint)
+$distPlugins = Join-Path $dist "plugins\manifests"
+New-Item -ItemType Directory -Force -Path $distPlugins | Out-Null
+Copy-Item (Join-Path $root "plugins\manifests\*.json") $distPlugins -Force
+$pluginSrc = Join-Path $root "tools\disk_report_plugin"
+if (Test-Path $pluginSrc) {
+  & $vExe -cc msvc -o (Join-Path $distPlugins "disk_report_plugin.exe") $pluginSrc
+  if ($LASTEXITCODE -ne 0) { Write-Warning "Sample plugin build failed (optional)." }
+}
+
 @"
 ATLAS Next-Generation File Manager — v$Version
 ==============================================
@@ -74,6 +84,7 @@ $portableStage = Join-Path $dist "_portable_stage"
 New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
 Copy-Item "$dist\atlas.exe", "$dist\atlas_native.exe", "$dist\RELEASE.txt" $portableStage -Force
 Copy-Item $distAssets (Join-Path $portableStage "assets") -Recurse -Force
+if (Test-Path (Join-Path $dist "plugins")) { Copy-Item (Join-Path $dist "plugins") (Join-Path $portableStage "plugins") -Recurse -Force }
 Compress-Archive -Path "$portableStage\*" -DestinationPath $portablePath -Force
 Remove-Item -Recurse -Force $portableStage
 

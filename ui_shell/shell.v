@@ -245,6 +245,40 @@ fn build_sidebar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 		y += 49.0
 	}
 
+	// QUICK ACCESS section (user folders discovered on the active provider)
+	if state.quick_dirs.len > 0 && y + 54 < frame.height - 190 {
+		y += 6.0
+		kids << tech_divider('sb_div_qa', ui.rect(10, y, frame.width - 20, 6), p.green)
+		y += 9.0
+		kids << section_icon('sb_qa_ico', 'quick', ui.rect(10, y, 13, 13), p.green)
+		kids << ui.label('sb_qa_hdr', 'QUICK ACCESS', ui.rect(28, y, frame.width - 36, 15), ui.TextStyle{
+			color:       p.green
+			size:        9
+			font_family: mono_font
+			bold:        true
+		})
+		y += 18.0
+		for qi, qd in state.quick_dirs {
+			if y + 22 > frame.height - 170 {
+				break
+			}
+			qcol := p.category_color(qd.tag)
+			kids << ui.button_view('qa_${qi}', ui.rect(8, y, frame.width - 16, 21), box_bordered(p.bg_surface, p.border_soft, 3, 1), [
+				ui.label('qa_ar_${qi}', '>', ui.rect(7, 2, 10, 15), ui.TextStyle{
+					color:       qcol
+					size:        9
+					font_family: mono_font
+					bold:        true
+				}),
+				ui.label('qa_lbl_${qi}', qd.label, ui.rect(21, 3, frame.width - 42, 15), ui.TextStyle{
+					color: p.ink_muted
+					size:  10
+				}),
+			])
+			y += 23.0
+		}
+	}
+
 	// TAGS category filter section (directly from Mockup 4!)
 	y += 6.0
 	kids << tech_divider('sb_div_2', ui.rect(10, y, frame.width - 20, 6), p.magenta)
@@ -730,7 +764,7 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				})
 				about_h := 112.0
 				sc_h := math.max(120.0, frame.height - 196.0 - about_h)
-				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 184, frame.width - 24, sc_h), ui.TextStyle{
+				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nCtrl+C / X  Copy / Cut items\nCtrl+V      Paste in folder\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 184, frame.width - 24, sc_h), ui.TextStyle{
 					color:       p.ink_muted
 					size:        9
 					font_family: mono_font
@@ -962,12 +996,12 @@ fn build_statusbar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 // handle_event dispatches every UI interaction cleanly back to AppState.
 pub fn handle_event(mut state app.AppState, id string) {
 	match id {
-		'mode_browser' { state.mode = .browser }
-		'mode_spatial' { state.mode = .spatial }
-		'mode_graph' { state.mode = .graph }
-		'mode_search' { state.mode = .search }
-		'mode_operations' { state.mode = .operations }
-		'mode_plugins' { state.mode = .plugins }
+		'mode_browser' { state.set_mode(.browser) }
+		'mode_spatial' { state.set_mode(.spatial) }
+		'mode_graph' { state.set_mode(.graph) }
+		'mode_search' { state.set_mode(.search) }
+		'mode_operations' { state.set_mode(.operations) }
+		'mode_plugins' { state.set_mode(.plugins) }
 		'open_palette' { state.open_palette() }
 		'modal_close' { state.close_modal() }
 		'modal_input' { state.modal_input = ui.text('modal_input') }
@@ -1025,16 +1059,90 @@ pub fn handle_event(mut state app.AppState, id string) {
 			state.open_batch_rename_modal()
 		}
 		'left_sel_clr', 'right_sel_clr' { state.clear_selection() }
-		// Context menu actions
+		// Context menu actions (area-aware; capture ctx fields before closing)
 		'ctx_dismiss' { state.close_context_menu() }
-		'ctx_open' { state.close_context_menu(); state.activate_selected(state.active_pane) }
-		'ctx_open_default' { state.close_context_menu(); state.open_selected_default() }
-		'ctx_open_with' { state.close_context_menu(); state.open_selected_with() }
-		'ctx_open_vscode' { state.close_context_menu(); state.open_selected_vscode() }
-		'ctx_reveal' { state.close_context_menu(); state.reveal_selected_explorer(false) }
-		'ctx_reveal_dir' { state.close_context_menu(); state.reveal_selected_explorer(true) }
-		'ctx_term' { state.close_context_menu(); state.launch_terminal() }
-		'ctx_term_sel' { state.close_context_menu(); state.launch_terminal_at_context() }
+		'ctx_open' {
+			state.close_context_menu()
+			state.activate_selected(state.active_pane)
+		}
+		'ctx_open_default' {
+			p := state.ctx_entry_path()
+			state.close_context_menu()
+			state.open_path_default(p)
+		}
+		'ctx_open_with' {
+			p := state.ctx_entry_path()
+			state.close_context_menu()
+			state.open_path_with(p)
+		}
+		'ctx_open_vscode' {
+			p := state.ctx_entry_path()
+			state.close_context_menu()
+			state.open_path_vscode(p)
+		}
+		'ctx_reveal' {
+			p := state.ctx_entry_path()
+			state.close_context_menu()
+			state.reveal_path_explorer(p)
+		}
+		'ctx_reveal_dir' {
+			mut p := state.ctx_target
+			if p.len == 0 {
+				p = state.active_pane_ref().path
+			}
+			state.close_context_menu()
+			state.reveal_path_explorer(p)
+		}
+		'ctx_term' {
+			mut dir := state.ctx_target
+			match state.ctx_kind {
+				.item, .dock_tile, .spatial_tile, .graph_node, .inspector {
+					ep := state.ctx_entry_path()
+					if e := state.ctx_selected_entry() {
+						dir = if e.kind == .dir { ep } else { domain.parent_path(ep) }
+					} else if ep.len > 0 {
+						dir = domain.parent_path(ep)
+					}
+				}
+				else {}
+			}
+			if dir.len == 0 {
+				dir = state.active_pane_ref().path
+			}
+			state.close_context_menu()
+			state.open_terminal_in(dir)
+		}
+		'ctx_term_sel' {
+			p := state.ctx_entry_path()
+			state.close_context_menu()
+			state.open_terminal_in(p)
+		}
+		'ctx_cut' {
+			state.close_context_menu()
+			state.clip_cut_selected()
+		}
+		'ctx_copy' {
+			state.close_context_menu()
+			state.clip_copy_selected()
+		}
+		'ctx_paste' {
+			mut dir := state.ctx_target
+			match state.ctx_kind {
+				.item, .dock_tile, .spatial_tile, .graph_node, .inspector {
+					if e := state.ctx_selected_entry() {
+						dir = if e.kind == .dir { e.path } else { domain.parent_path(e.path) }
+					} else {
+						dir = state.active_pane_ref().path
+					}
+				}
+				else {}
+			}
+			if dir.len == 0 {
+				dir = state.active_pane_ref().path
+			}
+			state.close_context_menu()
+			state.clip_paste_into(dir)
+		}
 		'ctx_copy_other' { state.close_context_menu(); state.batch_enqueue_copy() }
 		'ctx_move_other' { state.close_context_menu(); state.batch_enqueue_move() }
 		'ctx_duplicate' { state.close_context_menu(); state.duplicate_selected_here() }
@@ -1044,30 +1152,407 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'ctx_rename' { state.close_context_menu(); state.open_rename_modal() }
 		'ctx_batch_rename' { state.close_context_menu(); state.open_batch_rename_modal() }
 		'ctx_copy_path' {
+			p := state.ctx_entry_path()
 			state.close_context_menu()
-			if sel := state.active_pane_ref().selected_entry() {
-				ui.set_clipboard_text(sel.path)
-				state.status = 'Copied path to clipboard: ${sel.path}'
+			if p.len > 0 {
+				ui.set_clipboard_text(p)
+				state.status = 'Copied path to clipboard: ${p}'
 			}
 		}
 		'ctx_copy_name' {
+			mut nm := state.ctx_label
+			if nm.len == 0 {
+				nm = state.ctx_entry_path().all_after_last('/')
+			}
 			state.close_context_menu()
-			if sel := state.active_pane_ref().selected_entry() {
-				ui.set_clipboard_text(sel.name)
-				state.status = 'Copied name to clipboard: ${sel.name}'
+			if nm.len > 0 {
+				ui.set_clipboard_text(nm)
+				state.status = 'Copied name to clipboard: ${nm}'
 			}
 		}
 		'ctx_add_tag' { state.close_context_menu(); state.open_add_tag_modal() }
 		'ctx_hash' { state.close_context_menu(); state.compute_selected_hash(); state.inspector_tab = .inspector }
-		'ctx_pin' { state.close_context_menu(); state.pin_current_dir(state.active_pane) }
+		'ctx_inspect' { state.close_context_menu(); state.inspector_tab = .inspector }
+		'ctx_pin' {
+			mut p := state.ctx_target
+			match state.ctx_kind {
+				.item, .dock_tile, .spatial_tile, .graph_node, .inspector {
+					if e := state.ctx_selected_entry() {
+						p = if e.kind == .dir { e.path } else { domain.parent_path(e.path) }
+					}
+				}
+				else {}
+			}
+			if p.len == 0 {
+				p = state.active_pane_ref().path
+			}
+			state.close_context_menu()
+			state.pin_path(p)
+		}
 		'ctx_delete' { state.close_context_menu(); state.batch_enqueue_delete() }
 		'ctx_mkdir' { state.close_context_menu(); state.open_new_folder_modal() }
 		'ctx_newfile' { state.close_context_menu(); state.open_new_file_modal() }
 		'ctx_select_all' { state.close_context_menu(); state.select_all_active() }
-		'ctx_refresh' { state.close_context_menu(); state.navigate(state.active_pane, state.active_pane_ref().path, false) }
+		'ctx_deselect' { state.close_context_menu(); state.clear_selection() }
+		'ctx_sort_name' { state.close_context_menu(); state.toggle_sort(state.active_pane, .name) }
+		'ctx_sort_size' { state.close_context_menu(); state.toggle_sort(state.active_pane, .size) }
+		'ctx_sort_mod' { state.close_context_menu(); state.toggle_sort(state.active_pane, .modified) }
+		'ctx_sort_kind' { state.close_context_menu(); state.toggle_sort(state.active_pane, .kind) }
+		'ctx_view_toggle' { state.close_context_menu(); state.toggle_view_mode(state.active_pane) }
+		'ctx_toggle_hidden' {
+			state.close_context_menu()
+			state.show_hidden = !state.show_hidden
+			state.apply_filter(.left)
+			state.apply_filter(.right)
+			state.persist_config()
+			state.status = if state.show_hidden { 'Showing hidden dotfiles.' } else { 'Hiding dotfiles.' }
+		}
+		'ctx_refresh' { state.close_context_menu(); state.reload_both() }
+		// Sidebar bookmark / drive / quick-access / tag menus
+		'ctx_bm_open', 'ctx_bm_open_left', 'ctx_bm_open_right' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.bookmarks.len {
+				side := match id {
+					'ctx_bm_open_left' { domain.PaneSide.left }
+					'ctx_bm_open_right' { domain.PaneSide.right }
+					else { state.active_pane }
+				}
+				state.navigate(side, state.bookmarks[idx].path, true)
+			}
+		}
+		'ctx_bm_term' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.bookmarks.len {
+				state.open_terminal_in(state.bookmarks[idx].path)
+			}
+		}
+		'ctx_bm_reveal' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.bookmarks.len {
+				state.reveal_path_explorer(state.bookmarks[idx].path)
+			}
+		}
+		'ctx_bm_unpin' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.unpin_bookmark(idx)
+		}
+		'ctx_vol_open', 'ctx_vol_open_left', 'ctx_vol_open_right' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.volumes.len {
+				side := match id {
+					'ctx_vol_open_left' { domain.PaneSide.left }
+					'ctx_vol_open_right' { domain.PaneSide.right }
+					else { state.active_pane }
+				}
+				state.navigate(side, state.volumes[idx].mount_path, true)
+			}
+		}
+		'ctx_vol_term' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.volumes.len {
+				state.open_terminal_in(state.volumes[idx].mount_path)
+			}
+		}
+		'ctx_qa_open', 'ctx_qa_open_left', 'ctx_qa_open_right' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.quick_dirs.len {
+				side := match id {
+					'ctx_qa_open_left' { domain.PaneSide.left }
+					'ctx_qa_open_right' { domain.PaneSide.right }
+					else { state.active_pane }
+				}
+				state.navigate(side, state.quick_dirs[idx].path, true)
+			}
+		}
+		'ctx_qa_term' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.quick_dirs.len {
+				state.open_terminal_in(state.quick_dirs[idx].path)
+			}
+		}
+		'ctx_qa_reveal' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.quick_dirs.len {
+				state.reveal_path_explorer(state.quick_dirs[idx].path)
+			}
+		}
+		'ctx_qa_pin' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.quick_dirs.len {
+				state.pin_path(state.quick_dirs[idx].path)
+			}
+		}
+		'ctx_tag_filter' {
+			cat := state.ctx_id
+			state.close_context_menu()
+			if cat.len > 0 {
+				state.set_tag_filter(cat)
+			}
+		}
+		'ctx_tag_clear' {
+			active := state.active_tag
+			state.close_context_menu()
+			if active.len > 0 {
+				state.set_tag_filter(active)
+			}
+		}
+		// Workspace tabs
+		'ctx_tab_activate' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.switch_tab(idx)
+		}
+		'ctx_tab_duplicate' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.duplicate_tab(if idx >= 0 { idx } else { state.active_tab_idx })
+		}
+		'ctx_tab_close' {
+			idx := if state.ctx_index >= 0 { state.ctx_index } else { state.active_tab_idx }
+			state.close_context_menu()
+			state.close_tab(idx)
+		}
+		'ctx_tab_close_others' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.close_other_tabs(idx)
+		}
+		'ctx_tab_send_left' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			if idx >= 0 && idx < state.tabs.len {
+				target := if idx == state.active_tab_idx { state.left.path } else { state.tabs[idx].left_path }
+				other := if state.active_pane == .left { domain.PaneSide.right } else { domain.PaneSide.left }
+				state.navigate(other, target, true)
+				state.status = 'Sent "${target}" to ${if other == .left { 'left' } else { 'right' }} pane.'
+			}
+		}
+		'ctx_new_tab' { state.close_context_menu(); state.new_tab() }
+		// Topbar / dock / inspector utilities
+		'ctx_palette' { state.close_context_menu(); state.open_palette() }
+		'ctx_toggle_provider' { state.close_context_menu(); state.switch_provider_mode(!state.using_demo) }
+		'ctx_toggle_dock' { state.close_context_menu(); state.show_bottom_dock = !state.show_bottom_dock; state.persist_config() }
+		'ctx_dock_hide' { state.close_context_menu(); state.show_bottom_dock = false; state.persist_config(); state.status = 'Bottom dock hidden.' }
+		'ctx_toggle_effects' { state.close_context_menu(); state.reduced_effects = !state.reduced_effects; state.persist_config() }
+		'ctx_toggle_contrast' { state.close_context_menu(); state.high_contrast = !state.high_contrast; state.persist_config() }
+		'ctx_toggle_density' {
+			state.close_context_menu()
+			state.density = if state.density == .compact { .comfortable } else { .compact }
+			state.persist_config()
+			state.status = if state.density == .compact { 'Compact rows enabled.' } else { 'Comfortable rows enabled.' }
+		}
+		'ctx_undo', 'ops_undo', 'tl_undo_0' { state.close_context_menu(); state.undo_last_op() }
+		'ctx_redo', 'ops_redo', 'tl_redo_0' { state.close_context_menu(); state.redo_last_op() }
+		'ctx_about' {
+			state.close_context_menu()
+			state.inspector_tab = .info
+			state.status = 'Made with love by indoctrinatedrecluse (Abhishek Mitra)'
+		}
+		'ctx_github' {
+			state.close_context_menu()
+			state.open_url('https://github.com/indoctrinatedrecluse/')
+		}
+		'ctx_portfolio' {
+			state.close_context_menu()
+			state.open_url('https://portfolio-flutter-78bcf.web.app/')
+		}
+		'ctx_check_update' { state.close_context_menu(); state.check_updates() }
+		'ctx_insp_inspector' { state.close_context_menu(); state.inspector_tab = .inspector }
+		'ctx_insp_preview' { state.close_context_menu(); state.inspector_tab = .preview; state.refresh_preview() }
+		'ctx_insp_info' { state.close_context_menu(); state.inspector_tab = .info }
+		// Mode menus
+		'ctx_mode_browser' { state.close_context_menu(); state.set_mode(.browser) }
+		'ctx_mode_spatial' { state.close_context_menu(); state.set_mode(.spatial) }
+		'ctx_mode_graph' { state.close_context_menu(); state.set_mode(.graph) }
+		'ctx_sp_drill' { state.close_context_menu(); state.activate_selected(state.active_pane) }
+		'ctx_sp_up' { state.close_context_menu(); state.go_up(state.active_pane) }
+		'ctx_sp_rescan' { state.close_context_menu(); state.rescan_active_dir() }
+		'ctx_sp_prev' {
+			state.close_context_menu()
+			if state.spatial_page > 0 {
+				state.spatial_page--
+			}
+		}
+		'ctx_sp_next' { state.close_context_menu(); clamp_next_spatial_page(mut state) }
+		'ctx_gr_refresh' { state.close_context_menu(); state.refresh_graph_edges() }
+		'ctx_gr_open' { state.close_context_menu(); state.activate_selected(state.active_pane) }
+		// Search menus
+		'ctx_sr_open' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.open_search_hit(idx)
+		}
+		'ctx_sr_default' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.open_path_default(p)
+		}
+		'ctx_sr_with' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.open_path_with(p)
+		}
+		'ctx_sr_vscode' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.open_path_vscode(p)
+		}
+		'ctx_sr_reveal' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.reveal_path_explorer(p)
+		}
+		'ctx_sr_pin' {
+			mut dir := domain.parent_path(state.ctx_target)
+			idx := state.ctx_index
+			if idx >= 0 && idx < state.search_results.len && state.search_results[idx].kind == .dir {
+				dir = state.search_results[idx].path
+			}
+			state.close_context_menu()
+			state.pin_path(dir)
+		}
+		'ctx_sr_index' { state.close_context_menu(); state.rebuild_index() }
+		'ctx_sr_dups' { state.close_context_menu(); state.scan_duplicates() }
+		'ctx_sr_clear' { state.close_context_menu(); state.clear_search() }
+		'ctx_sq_run' {
+			q := state.ctx_target
+			state.close_context_menu()
+			state.run_search_with_facets(q)
+		}
+		'ctx_sq_remove' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.remove_saved_search(idx)
+		}
+		// Operation queue menus
+		'ctx_job_cancel' {
+			job_id := state.ctx_index
+			state.close_context_menu()
+			if state.engine.cancel(job_id) {
+				state.status = 'Cancelled operation #${job_id}.'
+			} else {
+				state.status = 'Operation #${job_id} is not pending.'
+			}
+		}
+		'ctx_job_browse' {
+			src := state.ctx_target
+			state.close_context_menu()
+			if src.len > 0 {
+				state.set_mode(.browser)
+				state.navigate(state.active_pane, domain.parent_path(src), true)
+				state.select_by_path(src)
+			} else {
+				state.status = 'Job has no source path.'
+			}
+		}
+		'ctx_job_reveal' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.reveal_path_explorer(p)
+		}
+		'ctx_job_copy_src' {
+			p := state.ctx_target
+			state.close_context_menu()
+			if p.len > 0 {
+				ui.set_clipboard_text(p)
+				state.status = 'Copied source path: ${p}'
+			}
+		}
+		'ctx_job_reveal_dst' {
+			p := state.ctx_id
+			state.close_context_menu()
+			state.reveal_path_explorer(p)
+		}
+		'ctx_job_copy_dst' {
+			p := state.ctx_id
+			state.close_context_menu()
+			if p.len > 0 {
+				ui.set_clipboard_text(p)
+				state.status = 'Copied destination path: ${p}'
+			}
+		}
+		'ctx_ops_run' { state.close_context_menu(); state.run_queue() }
+		'ctx_ops_undo' { state.close_context_menu(); state.undo_last_op() }
+		'ctx_ops_redo' { state.close_context_menu(); state.redo_last_op() }
+		'ctx_ops_trash' { state.close_context_menu(); state.toggle_recycle_bin(); state.persist_config() }
+		'ctx_ops_bench' { state.close_context_menu(); state.run_bench_10k() }
+		'ctx_ops_copy_audit' {
+			txt := state.engine.audit.join('\n')
+			n := state.engine.audit.len
+			state.close_context_menu()
+			if txt.len > 0 {
+				ui.set_clipboard_text(txt)
+				state.status = 'Copied ${n} audit line(s) to clipboard.'
+			} else {
+				state.status = 'Audit log is empty.'
+			}
+		}
+		// Plugin menus
+		'ctx_pl_toggle' {
+			pid := state.ctx_id
+			state.close_context_menu()
+			state.toggle_plugin(pid)
+		}
+		'ctx_pl_run' {
+			pid := state.ctx_id
+			state.close_context_menu()
+			state.run_plugin(pid)
+		}
+		'ctx_pl_copy_id' {
+			pid := state.ctx_id
+			state.close_context_menu()
+			if pid.len > 0 {
+				ui.set_clipboard_text(pid)
+				state.status = 'Copied plugin/capability id: ${pid}'
+			}
+		}
+		'ctx_pl_copy_desc' {
+			pid := state.ctx_id
+			mut desc := ''
+			for pl in state.plugins {
+				if pl.id == pid {
+					desc = if !pl.builtin && !pl.available {
+						'${pl.description}  ·  Entrypoint missing: ${pl.entrypoint}'
+					} else {
+						pl.description
+					}
+					break
+				}
+			}
+			state.close_context_menu()
+			if desc.len > 0 {
+				ui.set_clipboard_text(desc)
+				state.status = 'Copied description to clipboard.'
+			}
+		}
+		'ctx_pl_copy_entry' {
+			pid := state.ctx_id
+			mut entry := ''
+			for pl in state.plugins {
+				if pl.id == pid {
+					entry = if pl.entrypoint_path.len > 0 { pl.entrypoint_path } else { pl.entrypoint }
+					break
+				}
+			}
+			state.close_context_menu()
+			if entry.len > 0 {
+				ui.set_clipboard_text(entry)
+				state.status = 'Copied entrypoint: ${entry}'
+			}
+		}
+		'ctx_pl_open_dir' { state.close_context_menu(); state.reveal_plugin_dir() }
+		'ctx_pl_reload' { state.close_context_menu(); state.reload_plugins() }
 		'ops_run_all' { state.run_queue() }
-		'ops_undo', 'tl_undo_0' { state.undo_last_op() }
-		'ops_redo', 'tl_redo_0' { state.redo_last_op() }
 		'ops_toggle_trash' { state.toggle_recycle_bin(); state.persist_config() }
 		'ops_bench_10k' { state.run_bench_10k() }
 		'search_index_now' { state.rebuild_index() }
@@ -1086,12 +1571,20 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'sp_next' {
 			clamp_next_spatial_page(mut state)
 		}
+		'sr_prev' {
+			if state.search_page > 0 {
+				state.search_page--
+			}
+		}
+		'sr_next' {
+			clamp_next_search_page(mut state)
+		}
 		'left_back' { state.go_back(.left) }
 		'right_back' { state.go_back(.right) }
 		'left_up' { state.go_up(.left) }
 		'right_up' { state.go_up(.right) }
-		'left_focus' { state.active_pane = .left; state.refresh_graph_edges(); state.refresh_preview() }
-		'right_focus' { state.active_pane = .right; state.refresh_graph_edges(); state.refresh_preview() }
+		'left_focus' { state.active_pane = .left; if state.mode == .graph { state.refresh_graph_edges() }; state.refresh_preview() }
+		'right_focus' { state.active_pane = .right; if state.mode == .graph { state.refresh_graph_edges() }; state.refresh_preview() }
 		'left_pin' { state.pin_current_dir(.left) }
 		'right_pin' { state.pin_current_dir(.right) }
 		'left_view_mode' { state.toggle_view_mode(.left) }
@@ -1136,12 +1629,12 @@ pub fn handle_event(mut state app.AppState, id string) {
 fn run_palette_command(mut state app.AppState, cmd_id string) {
 	state.close_modal()
 	match cmd_id {
-		'cmd_mode_browser' { state.mode = .browser }
-		'cmd_mode_spatial' { state.mode = .spatial }
-		'cmd_mode_graph' { state.mode = .graph }
-		'cmd_mode_search' { state.mode = .search }
-		'cmd_mode_operations' { state.mode = .operations }
-		'cmd_mode_plugins' { state.mode = .plugins }
+		'cmd_mode_browser' { state.set_mode(.browser) }
+		'cmd_mode_spatial' { state.set_mode(.spatial) }
+		'cmd_mode_graph' { state.set_mode(.graph) }
+		'cmd_mode_search' { state.set_mode(.search) }
+		'cmd_mode_operations' { state.set_mode(.operations) }
+		'cmd_mode_plugins' { state.set_mode(.plugins) }
 		'cmd_new_tab' { state.new_tab() }
 		'cmd_toggle_view' { state.toggle_view_mode(state.active_pane) }
 		'cmd_pin_dir' { state.pin_current_dir(state.active_pane) }
@@ -1175,7 +1668,7 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 		'cmd_toggle_effects' { state.reduced_effects = !state.reduced_effects; state.persist_config() }
 		'cmd_toggle_contrast' { state.high_contrast = !state.high_contrast; state.persist_config() }
 		'cmd_hash' { state.compute_selected_hash(); state.inspector_tab = .inspector }
-		'cmd_index_now' { state.rebuild_index(); state.mode = .search }
+		'cmd_index_now' { state.rebuild_index(); state.set_mode(.search) }
 		'cmd_find_dups' { state.scan_duplicates() }
 		'cmd_open_term' { state.launch_terminal() }
 		'cmd_bench_10k' { state.run_bench_10k() }
@@ -1196,6 +1689,17 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		state.close_tab(id[8..].int())
 	} else if id.starts_with('sb_tag_') {
 		state.set_tag_filter(id[7..])
+	} else if id.starts_with('qa_') {
+		idx := id[3..].int()
+		if idx >= 0 && idx < state.quick_dirs.len {
+			state.navigate(state.active_pane, state.quick_dirs[idx].path, true)
+		}
+	} else if id.starts_with('left_ratio_') || id.starts_with('right_ratio_') {
+		k := (if id.starts_with('left_ratio_') { id[11..] } else { id[12..] }).int()
+		if k >= 0 && k <= 4 {
+			state.pane_split = 0.25 + f64(k) * 0.125
+			state.persist_config()
+		}
 	} else if id.starts_with('left_chk_') {
 		idx := id[9..].int()
 		if idx >= 0 && idx < state.left.filtered.len {
@@ -1287,19 +1791,18 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 			state.select_by_path(nodes[idx])
 		}
 	} else if id.starts_with('search_hit_') {
-		idx := id[11..].int()
-		if idx >= 0 && idx < state.search_results.len {
-			hit := state.search_results[idx]
-			parent := if hit.kind == .dir { hit.path } else { domain.parent_path(hit.path) }
-			state.navigate(state.active_pane, parent, true)
-			state.select_by_path(hit.path)
-			state.mode = .browser
-		}
+		state.open_search_hit(id[11..].int())
 	} else if id.starts_with('ops_cancel_') {
 		job_id := id[11..].int()
 		if state.engine.cancel(job_id) {
 			state.status = 'Cancelled operation #${job_id}.'
+		} else {
+			state.status = 'Operation #${job_id} cannot be cancelled (not pending).'
 		}
+	} else if id.starts_with('tl_undo_') {
+		state.undo_steps(id[8..].int() + 1)
+	} else if id.starts_with('tl_redo_') {
+		state.redo_steps(id[8..].int() + 1)
 	} else if id.starts_with('saved_q_') {
 		idx := id[8..].int()
 		if idx >= 0 && idx < state.saved_searches.len {
@@ -1307,6 +1810,8 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		}
 	} else if id.starts_with('plugin_toggle_') {
 		state.toggle_plugin(id[14..])
+	} else if id.starts_with('plugin_run_') {
+		state.run_plugin(id[11..])
 	}
 }
 
@@ -1322,8 +1827,9 @@ pub fn handle_scroll(mut state app.AppState, id string) {
 			insp_w := math.max(220.0, math.min(460.0, state.insp_w))
 			center_w := math.max(400.0, math.max(960.0, win.width) - side_w - insp_w - 28.0)
 			split := math.max(0.25, math.min(0.75, state.pane_split))
-			pw := if id == 'left_scroll' { (center_w - 7.0) * split } else { (center_w - 7.0) * (1.0 - split) }
-			cols := math.max(2, int((pw - 8.0) / 106.0))
+			left_w := browser_left_width(center_w, split)
+			pw := if id == 'left_scroll' { left_w } else { center_w - left_w - 7.0 }
+			cols := math.max(2, int((pw - 2.0 - 16.0 + 8.0) / 106.0))
 			row_idx := int(math.max(0.0, offset / 102.0))
 			pane.scroll_offset = math.min(row_idx * cols, math.max(0, pane.filtered.len - 1))
 		} else {
@@ -1333,6 +1839,56 @@ pub fn handle_scroll(mut state app.AppState, id string) {
 		}
 		ui.request_refresh()
 	}
+}
+
+fn clamp_next_search_page(mut state app.AppState) {
+	win := ui.bounds()
+	h := math.max(640.0, win.height)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	rows := search_results_page_rows(state, body_h)
+	total_pages := math.max(1, (state.search_results.len + rows - 1) / rows)
+	if state.search_page + 1 < total_pages {
+		state.search_page++
+	}
+}
+
+fn clamp_prev_search_page(mut state app.AppState) {
+	if state.search_page > 0 {
+		state.search_page--
+	}
+}
+
+// active_pane_layout mirrors build_browser_mode geometry so keyboard navigation scrolls correctly.
+fn active_pane_layout(state &app.AppState) (int, int) {
+	win := ui.bounds()
+	w := math.max(960.0, win.width)
+	h := math.max(640.0, win.height)
+	side_w := math.max(150.0, math.min(360.0, state.side_w))
+	insp_w := math.max(220.0, math.min(460.0, state.insp_w))
+	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	gap := 7.0
+	split := math.max(0.25, math.min(0.75, state.pane_split))
+	left_w := math.max(200.0, math.min(center_w - gap - 200.0, (center_w - gap) * split))
+	pane_w := if state.active_pane == .right { center_w - left_w - gap } else { left_w }
+	dock_h := if state.show_bottom_dock && body_h > 440 {
+		math.max(116.0, math.min(320.0, state.dock_h))
+	} else {
+		0.0
+	}
+	top_h := math.max(150.0, body_h - 32.0 - dock_h - if dock_h > 0 { gap } else { 0.0 })
+	pane := state.active_pane_ref()
+	list_h := math.max(50.0, top_h - 34.0 - 30.0 - if pane.view_mode == .list { 23.0 } else { 0.0 } - 24.0 - 1.0)
+	frame_w := pane_w - 2.0
+	if pane.view_mode == .list {
+		row_h := if state.density == .compact { 26.0 } else { 33.0 }
+		return math.max(1, int(list_h / row_h)), 1
+	}
+	pad := 8.0
+	ggap := 8.0
+	cols := math.max(2, int((frame_w - pad * 2.0 + ggap) / 106.0))
+	rows := math.max(1, int(list_h / (94.0 + ggap)))
+	return rows, cols
 }
 
 fn clamp_next_spatial_page(mut state app.AppState) {
@@ -1354,6 +1910,427 @@ fn clamp_next_spatial_page(mut state app.AppState) {
 	}
 }
 
+// browser_left_width mirrors build_browser_mode's clamped left-pane width so hit-testing matches layout.
+fn browser_left_width(center_w f64, split f64) f64 {
+	return math.max(200.0, math.min(center_w - 7.0 - 200.0, (center_w - 7.0) * split))
+}
+
+// open_ctx_menu_at hit-tests the window geometry and opens an area-specific
+// context menu. Returns false for regions that should not carry a menu.
+fn open_ctx_menu_at(mut state app.AppState, x f64, y f64, w f64, h f64, body_y f64, body_h f64, side_w f64, insp_w f64, center_x f64, center_w f64) bool {
+	top_h := 50.0
+	status_h := 30.0
+	// Status bar: no context menu.
+	if y >= h - status_h {
+		return false
+	}
+	// Top bar (brand box gets the About/links menu; rest gets utility menu).
+	if y <= top_h {
+		id := if x >= 10.0 && x <= 172.0 && y >= 6.0 && y <= 42.0 { 'brand' } else { '' }
+		state.open_context_menu_for(.topbar, x, y, '', -1, '', id, state.active_pane)
+		return true
+	}
+	// Sidebar
+	if x >= 8.0 && x <= 8.0 + side_w && y >= body_y && y <= body_y + body_h {
+		lx := x - 8.0
+		ly := y - body_y
+		mut cy := 27.0
+		for i, bm in state.bookmarks {
+			if i >= 6 {
+				break
+			}
+			if lx >= 8.0 && lx <= side_w - 8.0 && ly >= cy && ly <= cy + 25.0 {
+				state.open_context_menu_for(.sidebar_bm, x, y, bm.path, i, bm.label, '', state.active_pane)
+				return true
+			}
+			cy += 28.0
+		}
+		cy += 6.0 + 9.0 + 19.0
+		for i, vol in state.volumes {
+			if i >= 3 {
+				break
+			}
+			if lx >= 8.0 && lx <= side_w - 8.0 && ly >= cy && ly <= cy + 45.0 {
+				state.open_context_menu_for(.sidebar_vol, x, y, vol.mount_path, i, vol.label, '', state.active_pane)
+				return true
+			}
+			cy += 49.0
+		}
+		if state.quick_dirs.len > 0 && cy + 54.0 < body_h - 190.0 {
+			cy += 6.0 + 9.0 + 18.0
+			for qi, qd in state.quick_dirs {
+				if cy + 22.0 > body_h - 170.0 {
+					break
+				}
+				if lx >= 8.0 && lx <= side_w - 8.0 && ly >= cy && ly <= cy + 21.0 {
+					state.open_context_menu_for(.sidebar_qa, x, y, qd.path, qi, qd.label, '', state.active_pane)
+					return true
+				}
+				cy += 23.0
+			}
+		}
+		cy += 6.0 + 9.0 + 18.0
+		tag_defs := [['dir', 'Folders'], ['media', 'Assets / Media'], ['code', 'Source / Code'], [
+			'archive',
+			'Archives',
+		], ['link', 'Symlinks']]
+		for td in tag_defs {
+			if cy + 24.0 > body_h - 96.0 {
+				break
+			}
+			if lx >= 8.0 && lx <= side_w - 8.0 && ly >= cy && ly <= cy + 21.0 {
+				state.open_context_menu_for(.sidebar_tag, x, y, '', -1, td[1], td[0], state.active_pane)
+				return true
+			}
+			cy += 24.0
+		}
+		state.open_context_menu_for(.sidebar_blank, x, y, '', -1, '', '', state.active_pane)
+		return true
+	}
+	// Inspector
+	insp_x := w - insp_w - 8.0
+	if x >= insp_x && x <= insp_x + insp_w && y >= body_y && y <= body_y + body_h {
+		lx := x - insp_x
+		ly := y - body_y
+		tab_w := (insp_w - 20.0) / 3.0
+		if ly >= 6.0 && ly <= 30.0 {
+			hit := (lx >= 6.0 && lx <= 6.0 + tab_w) || (lx >= 10.0 + tab_w && lx <= 10.0 + tab_w * 2.0) ||
+				(lx >= 14.0 + tab_w * 2.0 && lx <= 14.0 + tab_w * 3.0)
+			if hit {
+				state.open_context_menu_for(.inspector, x, y, '', -1, '', 'tabs', state.active_pane)
+				return true
+			}
+		}
+		if state.inspector_tab == .info {
+			state.open_context_menu_for(.inspector, x, y, '', -1, '', 'info', state.active_pane)
+			return true
+		}
+		if sel := state.active_pane_ref().selected_entry() {
+			state.open_context_menu_for(.inspector, x, y, sel.path, -1, sel.name, 'entry', state.active_pane)
+			return true
+		}
+		return false
+	}
+	// Center mode panel
+	if x < center_x || x > center_x + center_w || y < body_y || y > body_y + body_h {
+		return false
+	}
+	lx := x - center_x
+	ly := y - body_y
+	match state.mode {
+		.browser { return browser_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+		.spatial { return spatial_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+		.graph { return graph_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+		.search { return search_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+		.operations { return operations_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+		.plugins { return plugins_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+	}
+	return false
+}
+
+fn browser_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	if ly < 28.0 {
+		mut tx := 0.0
+		for i, tab in state.tabs {
+			lbl := text_trunc(tab.title, 14)
+			tw := math.min(132.0, math.max(76.0, f64(lbl.len) * 7.2 + 34.0))
+			if tx + tw + 34.0 > center_w - 146.0 {
+				break
+			}
+			if lx >= tx && lx <= tx + tw && ly >= 1.0 && ly <= 27.0 {
+				state.open_context_menu_for(.tab, x, y, tab.left_path, i, tab.title, '', state.active_pane)
+				return true
+			}
+			tx += tw + 4.0
+		}
+		state.open_context_menu_for(.tabbar_blank, x, y, '', -1, '', '', state.active_pane)
+		return true
+	}
+	gap := 7.0
+	dock_h := if state.show_bottom_dock && body_h > 440.0 {
+		math.max(116.0, math.min(320.0, state.dock_h))
+	} else {
+		0.0
+	}
+	top_y := 32.0
+	top_h := math.max(150.0, body_h - top_y - dock_h - if dock_h > 0.0 { gap } else { 0.0 })
+	split := math.max(0.25, math.min(0.75, state.pane_split))
+	left_w := browser_left_width(center_w, split)
+	if ly >= top_y && ly <= top_y + top_h {
+		side := if lx < left_w + gap * 0.5 { domain.PaneSide.left } else { domain.PaneSide.right }
+		pane_x := if side == .left { 0.0 } else { left_w + gap }
+		pane_w := if side == .left { left_w } else { center_w - left_w - gap }
+		px := lx - pane_x
+		py := ly - top_y
+		if px >= 0.0 && px <= pane_w {
+			scroll := if side == .left { state.left.scroll_offset } else { state.right.scroll_offset }
+			mode := if side == .left { state.left.view_mode } else { state.right.view_mode }
+			plen := if side == .left { state.left.filtered.len } else { state.right.filtered.len }
+			pane_path := if side == .left { state.left.path } else { state.right.path }
+			cols_h := if mode == .list { 23.0 } else { 0.0 }
+			list_y := 34.0 + 30.0 + cols_h
+			list_h := math.max(50.0, top_h - list_y - 24.0 - 1.0)
+			vw := pane_w - 2.0
+			vx := px - 1.0
+			vy := py - list_y
+			if vx >= 0.0 && vx <= vw && vy >= 0.0 && vy <= list_h {
+				mut idx := -1
+				if mode == .list {
+					row_h := if state.density == .compact { 26.0 } else { 33.0 }
+					start := math.min(scroll, math.max(0, plen - 1))
+					row_idx := int(vy / row_h)
+					if vy - f64(row_idx) * row_h <= row_h - 1.0 {
+						cand := start + row_idx
+						if cand >= 0 && cand < plen {
+							idx = cand
+						}
+					}
+				} else {
+					pad := 8.0
+					ggap := 8.0
+					cols := math.max(2, int((vw - pad * 2.0 + ggap) / 106.0))
+					card_w := math.max(82.0, (vw - pad * 2.0 - ggap * f64(cols - 1)) / f64(cols))
+					card_h := 94.0
+					rx := vx - pad
+					ry := vy - pad
+					if rx >= 0.0 && ry >= 0.0 {
+						col := int(rx / (card_w + ggap))
+						row := int(ry / (card_h + ggap))
+						remx := rx - f64(col) * (card_w + ggap)
+						remy := ry - f64(row) * (card_h + ggap)
+						visible_rows := math.max(1, int(list_h / (card_h + ggap)))
+						if col >= 0 && col < cols && row >= 0 && row < visible_rows && remx <= card_w
+							&& remy <= card_h {
+							start := math.min(scroll, math.max(0, plen - 1))
+							cand := start + row * cols + col
+							if cand >= 0 && cand < plen {
+								idx = cand
+							}
+						}
+					}
+				}
+				if idx >= 0 && idx < plen {
+					e := if side == .left { state.left.filtered[idx] } else { state.right.filtered[idx] }
+					state.active_pane = side
+					if !state.selected_paths[e.path] {
+						state.clear_selection()
+						state.select_row(side, idx)
+					}
+					state.open_context_menu_for(.item, x, y, e.path, idx, e.name, '', side)
+					return true
+				}
+				state.active_pane = side
+				state.open_context_menu_for(.folder_blank, x, y, pane_path, -1, '', '', side)
+				return true
+			}
+		}
+		// Header / filter / footer controls: no context menu.
+		return false
+	}
+	if dock_h > 0.0 {
+		dock_y := top_y + top_h + gap
+		if ly >= dock_y && ly <= dock_y + dock_h {
+			dly := ly - dock_y
+			storage_w := math.max(220.0, center_w * 0.30)
+			remain := center_w - storage_w - 16.0
+			map_w := math.max(170.0, remain * 0.50)
+			mx := lx - (storage_w + 8.0) - 8.0
+			my := dly - 28.0
+			ranked := state.active_pane_ref().cached_top_ranked
+			if mx >= 0.0 && my >= 0.0 && mx <= map_w - 16.0 && my <= dock_h - 36.0 && ranked.len > 0 {
+				max_clusters := math.min(6, ranked.len)
+				mcols := math.min(3, max_clusters)
+				mrows := if max_clusters > 3 { 2 } else { 1 }
+				mgap := 5.0
+				tw := (map_w - 16.0 - mgap * f64(mcols - 1)) / f64(mcols)
+				th := (dock_h - 36.0 - mgap * f64(mrows - 1)) / f64(mrows)
+				for i := 0; i < max_clusters; i++ {
+					tx := f64(i % mcols) * (tw + mgap)
+					ty := f64(i / mcols) * (th + mgap)
+					if mx >= tx && mx <= tx + tw && my >= ty && my <= ty + th {
+						e := ranked[i]
+						state.clear_selection()
+						state.select_by_path(e.path)
+						state.open_context_menu_for(.dock_tile, x, y, e.path, i, e.name, '', state.active_pane)
+						return true
+					}
+				}
+			}
+			state.open_context_menu_for(.dock_blank, x, y, '', -1, '', '', state.active_pane)
+			return true
+		}
+	}
+	return false
+}
+
+fn spatial_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	if ly < 50.0 {
+		return false
+	}
+	header_h := 50.0
+	pager_h := 28.0
+	map_bar_h := 96.0
+	stage_y := header_h + 12.0
+	stage_h := math.max(140.0, body_h - stage_y - pager_h - map_bar_h - 12.0)
+	pad := 14.0
+	gap := 10.0
+	cols := if center_w >= 820.0 { 4 } else { 3 }
+	rows := math.max(1, math.min(4, int(stage_h / 90.0)))
+	page_size := cols * rows
+	ranked := state.active_pane_ref().cached_top_ranked
+	total_pages := math.max(1, (ranked.len + page_size - 1) / page_size)
+	cur_page := math.max(0, math.min(state.spatial_page, total_pages - 1))
+	start := cur_page * page_size
+	end := math.min(ranked.len, start + page_size)
+	card_w := math.max(120.0, (center_w - pad * 2.0 - gap * f64(cols - 1)) / f64(cols))
+	card_h := math.min(108.0, math.max(72.0, (stage_h - gap * f64(rows - 1)) / f64(rows)))
+	if ly >= stage_y && lx >= pad && lx <= center_w - pad {
+		for gi := start; gi < end; gi++ {
+			slot := gi - start
+			col := slot % cols
+			row := slot / cols
+			cx := pad + f64(col) * (card_w + gap)
+			cy := stage_y + f64(row) * (card_h + gap)
+			if lx >= cx && lx <= cx + card_w && ly >= cy && ly <= cy + card_h {
+				e := ranked[gi]
+				state.clear_selection()
+				state.select_by_path(e.path)
+				state.open_context_menu_for(.spatial_tile, x, y, e.path, gi, e.name, '', state.active_pane)
+				return true
+			}
+		}
+	}
+	state.open_context_menu_for(.spatial_blank, x, y, '', -1, '', '', state.active_pane)
+	return true
+}
+
+fn graph_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	if ly < 56.0 {
+		return false
+	}
+	edges := state.graph_edges
+	if edges.len > 0 {
+		header_h := 56.0
+		canvas_y := header_h + 10.0
+		canvas_h := math.max(160.0, body_h - canvas_y - 16.0)
+		node_w := math.min(220.0, math.max(120.0, center_w * 0.30))
+		node_h := 34.0
+		left_x := 22.0
+		right_x := math.max(left_x + node_w + 80.0, center_w - node_w - 22.0)
+		max_edges := math.min(edges.len, 16)
+		mut left_nodes := []string{}
+		mut right_nodes := []string{}
+		mut seen_l := map[string]bool{}
+		mut seen_r := map[string]bool{}
+		for i := 0; i < max_edges; i++ {
+			ed := edges[i]
+			if ed.from_path !in seen_l {
+				seen_l[ed.from_path] = true
+				left_nodes << ed.from_path
+			}
+			if ed.to_path !in seen_r {
+				seen_r[ed.to_path] = true
+				right_nodes << ed.to_path
+			}
+		}
+		left_step := canvas_h / f64(math.max(1, left_nodes.len))
+		for i, path in left_nodes {
+			ny := canvas_y + left_step * (f64(i) + 0.5) - node_h * 0.5
+			if lx >= left_x && lx <= left_x + node_w && ly >= ny && ly <= ny + node_h {
+				state.clear_selection()
+				state.select_by_path(path)
+				state.open_context_menu_for(.graph_node, x, y, path, i, path.all_after_last('/'), '', state.active_pane)
+				return true
+			}
+		}
+		right_step := canvas_h / f64(math.max(1, right_nodes.len))
+		for i, path in right_nodes {
+			ny := canvas_y + right_step * (f64(i) + 0.5) - node_h * 0.5
+			if lx >= right_x && lx <= right_x + node_w && ly >= ny && ly <= ny + node_h {
+				state.clear_selection()
+				state.select_by_path(path)
+				state.open_context_menu_for(.graph_node, x, y, path, left_nodes.len + i, path.all_after_last('/'), '', state.active_pane)
+				return true
+			}
+		}
+	}
+	state.open_context_menu_for(.graph_blank, x, y, '', -1, '', '', state.active_pane)
+	return true
+}
+
+fn search_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	if ly < 106.0 {
+		return false
+	}
+	if state.saved_searches.len > 0 && ly >= 136.0 && ly <= 158.0 {
+		mut sx := 14.0
+		for si, sq in state.saved_searches {
+			sw := math.min(120.0, math.max(52.0, f64(sq.len) * 7.0 + 20.0))
+			if sx + sw > center_w - 14.0 {
+				break
+			}
+			if lx >= sx && lx <= sx + sw {
+				state.open_context_menu_for(.saved_query, x, y, sq, si, sq, '', state.active_pane)
+				return true
+			}
+			sx += sw + 6.0
+		}
+	}
+	mut y_start := 106.0 + 30.0
+	if state.saved_searches.len > 0 {
+		y_start += 30.0
+	}
+	rows_cap := search_results_page_rows(state, body_h)
+	total_pages := math.max(1, (state.search_results.len + rows_cap - 1) / rows_cap)
+	page := math.max(0, math.min(state.search_page, total_pages - 1))
+	offset := page * rows_cap
+	end := math.min(state.search_results.len, offset + rows_cap)
+	for gi := offset; gi < end; gi++ {
+		ry := y_start + f64(gi - offset) * 32.0
+		if lx >= 14.0 && lx <= center_w - 14.0 && ly >= ry && ly <= ry + 28.0 {
+			hit := state.search_results[gi]
+			state.open_context_menu_for(.search_hit, x, y, hit.path, gi, hit.name, '', state.active_pane)
+			return true
+		}
+	}
+	state.open_context_menu_for(.search_blank, x, y, '', -1, '', '', state.active_pane)
+	return true
+}
+
+fn operations_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	body_y := 118.0
+	audit_h := 112.0
+	obody_h := math.max(180.0, body_h - body_y - audit_h - 16.0)
+	left_w := math.max(240.0, (center_w - 36.0) * 0.52)
+	if lx >= 14.0 && lx <= 14.0 + left_w && ly >= body_y && ly <= body_y + obody_h {
+		bx := lx - 14.0
+		by := ly - body_y
+		max_jobs := math.min(state.engine.jobs.len, math.max(1, int((obody_h - 34.0) / 48.0)))
+		for i := 0; i < max_jobs; i++ {
+			ry := 28.0 + f64(i) * 48.0
+			if bx >= 8.0 && bx <= left_w - 8.0 && by >= ry && by <= ry + 42.0 {
+				j := state.engine.jobs[state.engine.jobs.len - 1 - i]
+				state.open_context_menu_for(.ops_job, x, y, j.src_path, j.id, '#${j.id} ${j.kind.label()} · ${j.status.label()}', j.dst_path, state.active_pane)
+				return true
+			}
+		}
+	}
+	state.open_context_menu_for(.ops_blank, x, y, '', -1, '', '', state.active_pane)
+	return true
+}
+
+fn plugins_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, _body_h f64) bool {
+	for i, pl in state.plugins {
+		cy := 68.0 + f64(i) * 82.0
+		if ly >= cy && ly <= cy + 74.0 && lx >= 14.0 && lx <= center_w - 14.0 {
+			state.open_context_menu_for(.plugins_card, x, y, pl.entrypoint_path, i, pl.name, pl.id, state.active_pane)
+			return true
+		}
+	}
+	state.open_context_menu_for(.plugins_blank, x, y, '', -1, '', '', state.active_pane)
+	return true
+}
+
 // handle_mouse_button powers draggable pane splitters & right-click context menus.
 pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64, y f64) {
 	win := ui.bounds()
@@ -1368,58 +2345,14 @@ pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64,
 	center_x := side_w + 14.0
 	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
 
-	// Right-click opens feature-rich floating context menu
-	if button == 1 && down && state.modal == .none {
-		if x >= center_x && x <= center_x + center_w && y >= body_y && y <= body_y + body_h && state.mode == .browser {
-			tab_bar_h := 28.0
-			gap := 7.0
-			dock_h := if state.show_bottom_dock && body_h > 440 {
-				math.max(116.0, math.min(320.0, state.dock_h))
-			} else {
-				0.0
+	// Right-click opens an area-aware floating context menu (only in valid regions)
+	if button == 1 && down {
+		if state.modal == .none {
+			if !open_ctx_menu_at(mut state, x, y, w, h, body_y, body_h, side_w, insp_w, center_x, center_w) {
+				state.close_context_menu()
 			}
-			pane_split_x := center_x + (center_w - gap) * math.max(0.25, math.min(0.75, state.pane_split))
-			state.active_pane = if x < pane_split_x { .left } else { .right }
-			// Auto-focus the list row or grid card under the right-click pointer
-			pane := state.active_pane_ref()
-			pane_x := if state.active_pane == .left { center_x } else { pane_split_x + gap }
-			pane_w := if state.active_pane == .left {
-				pane_split_x - center_x
-			} else {
-				(center_x + center_w) - (pane_split_x + gap)
-			}
-			row_top := body_y + tab_bar_h + 4.0 + 34.0 + 30.0 + (if pane.view_mode == .list { 23.0 } else { 0.0 })
-			row_bot := body_y + body_h - dock_h - (if dock_h > 0 { gap } else { 0.0 }) - 24.0
-			if y >= row_top && y <= row_bot {
-				if pane.view_mode == .list {
-					row_h := if state.density == .compact { 26.0 } else { 33.0 }
-					idx := pane.scroll_offset + int((y - row_top) / row_h)
-					if idx >= 0 && idx < pane.filtered.len {
-						state.select_row(state.active_pane, idx)
-					}
-				} else {
-					pad := 8.0
-					ggap := 8.0
-					cols := math.max(2, int((pane_w - pad * 2.0 + ggap) / 106.0))
-					card_w := math.max(82.0, (pane_w - pad * 2.0 - ggap * f64(cols - 1)) / f64(cols))
-					card_h := 94.0
-					lx := x - pane_x - pad
-					ly := y - row_top - pad
-					if lx >= 0 && ly >= 0 {
-						col := int(lx / (card_w + ggap))
-						row := int(ly / (card_h + ggap))
-						if col >= 0 && col < cols && row >= 0 {
-							idx := pane.scroll_offset + row * cols + col
-							if idx >= 0 && idx < pane.filtered.len {
-								state.select_row(state.active_pane, idx)
-							}
-						}
-					}
-				}
-			}
+			ui.refresh()
 		}
-		state.open_context_menu(x, y)
-		ui.refresh()
 		return
 	}
 
@@ -1440,7 +2373,8 @@ pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64,
 				0.0
 			}
 			gap := 7.0
-			pane_split_x := center_x + (center_w - gap) * math.max(0.25, math.min(0.75, state.pane_split)) + gap / 2.0
+			left_w := browser_left_width(center_w, math.max(0.25, math.min(0.75, state.pane_split)))
+			pane_split_x := center_x + left_w + gap / 2.0
 			dock_split_y := body_y + body_h - dock_h - gap / 2.0
 			if dock_h > 0 && math.abs(y - dock_split_y) <= 6.0 {
 				state.drag_split = 'dock'
@@ -1536,12 +2470,36 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 				return
 			}
 			.r { ui.consume_key(); state.reload_both(); ui.refresh(); return }
-			._1 { ui.consume_key(); state.mode = .browser; ui.refresh(); return }
-			._2 { ui.consume_key(); state.mode = .spatial; ui.refresh(); return }
-			._3 { ui.consume_key(); state.mode = .graph; ui.refresh(); return }
-			._4 { ui.consume_key(); state.mode = .search; ui.refresh(); return }
-			._5 { ui.consume_key(); state.mode = .operations; ui.refresh(); return }
-			._6 { ui.consume_key(); state.mode = .plugins; ui.refresh(); return }
+			.c {
+				if state.modal == .none {
+					ui.consume_key()
+					state.clip_copy_selected()
+					ui.refresh()
+					return
+				}
+			}
+			.x {
+				if state.modal == .none {
+					ui.consume_key()
+					state.clip_cut_selected()
+					ui.refresh()
+					return
+				}
+			}
+			.v {
+				if state.modal == .none {
+					ui.consume_key()
+					state.clip_paste_into(state.active_pane_ref().path)
+					ui.refresh()
+					return
+				}
+			}
+			._1 { ui.consume_key(); state.set_mode(.browser); ui.refresh(); return }
+			._2 { ui.consume_key(); state.set_mode(.spatial); ui.refresh(); return }
+			._3 { ui.consume_key(); state.set_mode(.graph); ui.refresh(); return }
+			._4 { ui.consume_key(); state.set_mode(.search); ui.refresh(); return }
+			._5 { ui.consume_key(); state.set_mode(.operations); ui.refresh(); return }
+			._6 { ui.consume_key(); state.set_mode(.plugins); ui.refresh(); return }
 			else {}
 		}
 	}
@@ -1550,9 +2508,36 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 		return
 	}
 
+	if state.mode == .search {
+		match ev.code {
+			.page_up { ui.consume_key(); clamp_prev_search_page(mut state); ui.refresh(); return }
+			.page_down { ui.consume_key(); clamp_next_search_page(mut state); ui.refresh(); return }
+			else {}
+		}
+	}
+	rows, cols := active_pane_layout(state)
+	grid := state.active_pane_ref().view_mode == .grid
+	step := if grid { cols } else { 1 }
+	page_step := rows * step
 	match ev.code {
-		.up { ui.consume_key(); state.move_selection(-1, 14) }
-		.down { ui.consume_key(); state.move_selection(1, 14) }
+		.left {
+			if grid {
+				ui.consume_key()
+				state.move_selection(-1, rows, cols)
+			} else {
+				return
+			}
+		}
+		.right {
+			if grid {
+				ui.consume_key()
+				state.move_selection(1, rows, cols)
+			} else {
+				return
+			}
+		}
+		.up { ui.consume_key(); state.move_selection(-step, rows, cols) }
+		.down { ui.consume_key(); state.move_selection(step, rows, cols) }
 		.page_up {
 			ui.consume_key()
 			if state.mode == .spatial {
@@ -1560,7 +2545,7 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 					state.spatial_page--
 				}
 			} else {
-				state.move_selection(-10, 14)
+				state.move_selection(-page_step, rows, cols)
 			}
 		}
 		.page_down {
@@ -1568,7 +2553,7 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			if state.mode == .spatial {
 				clamp_next_spatial_page(mut state)
 			} else {
-				state.move_selection(10, 14)
+				state.move_selection(page_step, rows, cols)
 			}
 		}
 		.enter { ui.consume_key(); state.activate_selected(state.active_pane) }
@@ -1576,7 +2561,9 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 		.tab {
 			ui.consume_key()
 			state.active_pane = if state.active_pane == .left { .right } else { .left }
-			state.refresh_graph_edges()
+			if state.mode == .graph {
+				state.refresh_graph_edges()
+			}
 			state.refresh_preview()
 		}
 		.f2 { ui.consume_key(); state.open_rename_modal() }

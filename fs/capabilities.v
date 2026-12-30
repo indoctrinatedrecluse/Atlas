@@ -8,7 +8,7 @@ import domain
 pub fn probe_system_capabilities(has_fts5 bool) []domain.PluginManifest {
 	mut out := []domain.PluginManifest{}
 
-	if tar_bin := os.find_abs_path_of_executable('tar') {
+	if tar_bin := resolve_tar() {
 		out << domain.PluginManifest{
 			id:           'sys.libarchive_tar'
 			name:         'Archive VFS — bsdtar / libarchive'
@@ -17,8 +17,12 @@ pub fn probe_system_capabilities(has_fts5 bool) []domain.PluginManifest {
 			enabled:      true
 			description:  'Detected at ${tar_bin}. Read-only archive listing and safe arg-array extraction.'
 			permissions:  ['fs:read', 'ops:queue']
-			capabilities: ['archive_provider']
-			runtime:      'External arg-array process'
+			capabilities:    ['archive_provider']
+			runtime:         'External arg-array process'
+			entrypoint:      ''
+			entrypoint_path: ''
+			available:       true
+			builtin:         true
 		}
 	}
 
@@ -29,10 +33,14 @@ pub fn probe_system_capabilities(has_fts5 bool) []domain.PluginManifest {
 			version:      'active'
 			api_version:  '1.0'
 			enabled:      true
-			description:  'Detected at ${z7_bin}. Available for broad 7z/RAR/ISO compatibility.'
+			description:  'Detected at ${z7_bin}. Auxiliary archive tool (archive VFS prefers bsdtar/libarchive).'
 			permissions:  ['fs:read', 'ops:queue']
 			capabilities: ['archive_provider']
 			runtime:      'External arg-array process'
+			entrypoint:      ''
+			entrypoint_path: ''
+			available:       true
+			builtin:         true
 		}
 	}
 
@@ -50,6 +58,10 @@ pub fn probe_system_capabilities(has_fts5 bool) []domain.PluginManifest {
 		permissions:  ['cache:write', 'metadata']
 		capabilities: ['index_provider']
 		runtime:      'Embedded vlib/db/sqlite'
+		entrypoint:      ''
+		entrypoint_path: ''
+		available:       true
+		builtin:         true
 	}
 
 	rclone := probe_rclone()
@@ -63,6 +75,10 @@ pub fn probe_system_capabilities(has_fts5 bool) []domain.PluginManifest {
 		permissions:  ['net:opt-in', 'process:rclone']
 		capabilities: ['fs_provider']
 		runtime:      'External arg-array process'
+		entrypoint:      ''
+		entrypoint_path: ''
+		available:       rclone.available
+		builtin:         true
 	}
 
 	$if windows {
@@ -79,6 +95,10 @@ pub fn probe_system_capabilities(has_fts5 bool) []domain.PluginManifest {
 			permissions:  ['metadata', 'ops:queue']
 			capabilities: ['platform_adapter']
 			runtime:      'Kernel32 / Shell32'
+			entrypoint:      ''
+			entrypoint_path: ''
+			available:       true
+			builtin:         true
 		}
 	}
 

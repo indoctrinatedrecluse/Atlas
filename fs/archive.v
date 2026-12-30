@@ -3,6 +3,26 @@ module fs
 import os
 import domain
 
+// resolve_tar prefers Windows' bundled bsdtar (System32\tar.exe) over GNU tar
+// from MSYS/Git-Bash PATH, which cannot handle Windows drive paths or -a zip writing.
+pub fn resolve_tar() ?string {
+	$if windows {
+		if root := os.getenv_opt('SystemRoot') {
+			sys_tar := os.join_path(root, 'System32', 'tar.exe')
+			if os.exists(sys_tar) {
+				return sys_tar
+			}
+		}
+		if sys_tar := os.find_abs_path_of_executable('bsdtar') {
+			return sys_tar
+		}
+	}
+	if tar_bin := os.find_abs_path_of_executable('tar') {
+		return tar_bin
+	}
+	return none
+}
+
 // ArchiveAdapter wraps bsdtar/libarchive (built into Windows 11, macOS, Linux)
 // strictly via argument arrays — never shell string concatenation (§6, §7.2).
 pub fn list_archive_entries(archive_path string, max_entries int) ![]domain.Entry {
@@ -15,9 +35,7 @@ pub fn list_archive_dir(archive_path string, inner_prefix string, max_entries in
 	if !os.exists(archive_path) {
 		return error('archive not found: ${archive_path}')
 	}
-	tar_bin := os.find_abs_path_of_executable('tar') or {
-		return error('tar (libarchive) not found on PATH')
-	}
+	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	mut proc := os.new_process(tar_bin)
 	proc.set_args(['-tf', archive_path])
 	proc.set_redirect_stdio()
@@ -79,9 +97,7 @@ pub fn extract_archive(archive_path string, dst_dir string) ! {
 	if !os.is_dir(dst_dir) {
 		os.mkdir_all(dst_dir)!
 	}
-	tar_bin := os.find_abs_path_of_executable('tar') or {
-		return error('tar (libarchive) not found on PATH')
-	}
+	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	mut proc := os.new_process(tar_bin)
 	proc.set_args(['-xf', archive_path, '-C', dst_dir])
 	proc.set_redirect_stdio()
@@ -100,9 +116,7 @@ pub fn create_zip_archive(base_dir string, rel_names []string, out_zip string) !
 	if rel_names.len == 0 {
 		return error('no items selected to zip')
 	}
-	tar_bin := os.find_abs_path_of_executable('tar') or {
-		return error('tar (libarchive) not found on PATH')
-	}
+	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	mut args := ['-a', '-cf', out_zip, '-C', base_dir]
 	for n in rel_names {
 		args << n
@@ -122,7 +136,7 @@ pub fn create_zip_archive(base_dir string, rel_names []string, out_zip string) !
 // archive_tool_summary reports which safe archive backends are available locally.
 pub fn archive_tool_summary() string {
 	mut tools := []string{}
-	if _ := os.find_abs_path_of_executable('tar') {
+	if _ := resolve_tar() {
 		tools << 'tar (libarchive)'
 	}
 	if _ := os.find_abs_path_of_executable('7z') {

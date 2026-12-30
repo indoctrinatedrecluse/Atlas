@@ -20,6 +20,34 @@ pub enum ModalKind {
 	command_palette
 }
 
+pub enum CtxKind {
+	none
+	item
+	folder_blank
+	tabbar_blank
+	tab
+	dock_tile
+	dock_blank
+	sidebar_bm
+	sidebar_vol
+	sidebar_qa
+	sidebar_tag
+	sidebar_blank
+	topbar
+	inspector
+	spatial_tile
+	spatial_blank
+	graph_node
+	graph_blank
+	search_hit
+	search_blank
+	saved_query
+	ops_job
+	ops_blank
+	plugins_card
+	plugins_blank
+}
+
 pub struct PaletteCommand {
 pub:
 	id       string
@@ -98,6 +126,7 @@ pub mut:
 	search_query     string
 	search_facet     string // '' | 'code' | 'media' | 'archive' | 'docs' | 'big1m' | 'big100m'
 	search_results   []domain.Entry
+	search_page      int
 	saved_searches   []string
 	dup_summary      string
 	dup_groups       []ops.DuplicateGroup
@@ -122,6 +151,7 @@ pub mut:
 	telemetry        fs.SystemTelemetry
 	last_cpu_pct     int = -1
 	last_ram_pct     int = -1
+	tick_count       int
 	watcher          fs.DirWatcher
 	idx              index.SQLiteIndex
 	idx_ready        bool
@@ -129,6 +159,7 @@ pub mut:
 	use_trash        bool = true
 	volumes          []domain.Volume
 	bookmarks        []domain.Bookmark
+	quick_dirs       []domain.Bookmark
 	plugins          []domain.PluginManifest
 	preview_text     string
 	preview_hash     string
@@ -145,11 +176,37 @@ pub mut:
 	ctx_open         bool
 	ctx_x            f64
 	ctx_y            f64
+	ctx_kind         CtxKind
+	ctx_target       string
+	ctx_index        int = -1
+	ctx_label        string
+	ctx_id           string
+	ctx_side         domain.PaneSide
+	clip_paths       []string
+	clip_op          string
 	side_w           f64 = 204.0
 	insp_w           f64 = 288.0
 	dock_h           f64 = 174.0
 	pane_split       f64 = 0.50
 	drag_split       string // '' | 'side' | 'insp' | 'pane' | 'dock'
+}
+
+fn build_quick_dirs(demo bool, provider domain.FileSystemProvider) []domain.Bookmark {
+	home := if demo { 'C:/Users/RECLUSE' } else { os.home_dir().replace('\\', '/') }
+	defs := [
+		['Downloads', '${home}/Downloads', 'archive'],
+		['Documents', '${home}/Documents', 'code'],
+		['Pictures', '${home}/Pictures', 'media'],
+		['Videos', '${home}/Videos', 'media'],
+		['Desktop', '${home}/Desktop', 'dir'],
+	]
+	mut out := []domain.Bookmark{}
+	for d in defs {
+		if provider.exists(d[1]) {
+			out << domain.Bookmark{ label: d[0], path: d[1], tag: d[2] }
+		}
+	}
+	return out
 }
 
 pub fn new_demo_state() &AppState {
@@ -175,6 +232,7 @@ pub fn new_demo_state() &AppState {
 			WorkspaceTab{ title: 'Assets', left_path: 'E:/Assets/Textures', right_path: 'D:/Dev/Projects/ATLAS' },
 		]
 	}
+	state.quick_dirs = build_quick_dirs(true, state.provider)
 	state.seed_demo_jobs()
 	state.navigate(.left, 'D:/Dev/Projects/ATLAS', true)
 	state.navigate(.right, 'E:/Assets/Textures', true)
@@ -189,8 +247,7 @@ pub fn new_demo_state() &AppState {
 	state.init_index(':memory:')
 	state.rebuild_index()
 	state.plugins = fs.probe_system_capabilities(state.idx.has_fts5)
-	state.plugins << plugins.load_manifests('plugins/manifests')
-	state.refresh_graph_edges()
+	state.plugins << plugins.load_installed_manifests()
 	state.refresh_preview()
 	return state
 }
@@ -222,6 +279,7 @@ pub fn new_local_state() &AppState {
 	}
 	state.navigate(.left, start, true)
 	state.navigate(.right, parent, true)
+	state.quick_dirs = build_quick_dirs(false, state.provider)
 	state.left.view_mode = .grid
 	state.right.view_mode = .grid
 	state.apply_persisted_config()
@@ -235,8 +293,7 @@ pub fn new_local_state() &AppState {
 	os.mkdir_all(db_dir) or {}
 	state.init_index(os.join_path(db_dir, 'atlas.db'))
 	state.plugins = fs.probe_system_capabilities(state.idx.has_fts5)
-	state.plugins << plugins.load_manifests('plugins/manifests')
-	state.refresh_graph_edges()
+	state.plugins << plugins.load_installed_manifests()
 	state.start_async_index()
 	state.start_async_dir_scan(.left)
 	state.refresh_preview()
@@ -353,12 +410,24 @@ pub fn (mut s AppState) switch_tab(idx int) {
 	s.status = 'Tab: ${t.title}'
 }
 
+pub fn (mut s AppState) set_mode(mode domain.AppMode) {
+	if s.mode == mode {
+		return
+	}
+	s.mode = mode
+	if mode == .graph {
+		s.refresh_graph_edges()
+	}
+}
+
 pub fn (mut s AppState) close_tab(idx int) {
 	if s.tabs.len <= 1 || idx < 0 || idx >= s.tabs.len {
 		return
 	}
 	s.tabs.delete(idx)
-	if s.active_tab_idx >= s.tabs.len {
+	if idx < s.active_tab_idx {
+		s.active_tab_idx--
+	} else if s.active_tab_idx >= s.tabs.len {
 		s.active_tab_idx = s.tabs.len - 1
 	}
 	t := s.tabs[s.active_tab_idx]
@@ -438,8 +507,13 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 			WorkspaceTab{ title: 'Home', left_path: 'C:/Users/RECLUSE/Downloads', right_path: 'D:/Dev' },
 		]
 		s.active_tab_idx = 0
+		s.quick_dirs = build_quick_dirs(true, s.provider)
 		s.navigate(.left, 'D:/Dev/Projects/ATLAS', true)
 		s.navigate(.right, 'E:/Assets/Textures', true)
+		s.init_index(':memory:')
+		if s.idx_ready {
+			s.rebuild_index()
+		}
 		s.status = 'Switched to Demo MemoryFS provider.'
 	} else {
 		local := fs.new_local_fs()
@@ -459,11 +533,21 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 			WorkspaceTab{ title: 'Home', left_path: home, right_path: start },
 		]
 		s.active_tab_idx = 0
+		s.quick_dirs = build_quick_dirs(false, s.provider)
 		s.navigate(.left, start, true)
 		s.navigate(.right, parent, true)
+		db_dir := os.join_path(start, '.atlas')
+		os.mkdir_all(db_dir) or {}
+		s.init_index(os.join_path(db_dir, 'atlas.db'))
+		s.start_async_index()
 		s.status = 'Switched to LocalFS live disk (${start}).'
 	}
+	s.plugins = fs.probe_system_capabilities(s.idx.has_fts5)
+	s.plugins << plugins.load_installed_manifests()
 	s.search_results = []domain.Entry{}
+	s.search_page = 0
+	s.spatial_page = 0
+	s.indexed_count = if s.idx_ready { s.idx.entry_count() } else { 0 }
 	s.preview_hash = ''
 	s.refresh_preview()
 }
@@ -484,7 +568,7 @@ pub fn (mut s AppState) open_external_path(raw_path string) {
 		s.navigate(s.active_pane, parent, true)
 		s.select_by_path(clean)
 	}
-	s.mode = .browser
+	s.set_mode(.browser)
 	s.status = 'Opened dropped path: ${clean}'
 }
 
@@ -522,6 +606,15 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 			}
 			pane.history << pane.path
 			pane.history_pos = pane.history.len - 1
+		}
+		s.selected_paths = map[string]bool{}
+		if side == s.active_pane {
+			s.spatial_page = 0
+			s.preview_hash = ''
+			if s.mode == .graph {
+				s.refresh_graph_edges()
+			}
+			s.refresh_preview()
 		}
 		s.apply_filter(side)
 		s.sync_active_tab()
@@ -562,6 +655,7 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	pane.entries = entries
 	pane.scroll_offset = 0
 	pane.selected_idx = 0
+	s.selected_paths = map[string]bool{}
 	if side == s.active_pane {
 		s.spatial_page = 0
 	}
@@ -597,7 +691,9 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	}
 	if side == s.active_pane {
 		s.preview_hash = ''
-		s.refresh_graph_edges()
+		if s.mode == .graph {
+			s.refresh_graph_edges()
+		}
 		s.refresh_preview()
 	}
 	s.status = if has_more {
@@ -731,7 +827,8 @@ pub fn (mut s AppState) apply_filter(side domain.PaneSide) {
 		}
 		filtered << e
 	}
-	pane.filtered = domain.sort_entries(filtered, pane.sort_field, pane.sort_dir)
+	domain.sort_entries_in_place(mut filtered, pane.sort_field, pane.sort_dir)
+	pane.filtered = filtered
 	if pane.filtered.len == 0 {
 		pane.selected_idx = -1
 		pane.selected_path = ''
@@ -765,7 +862,6 @@ fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
 	mut cat_weights := map[string]f64{}
 	mut wsum := 0.0
 	for e in pane.entries {
-		total_b += e.size
 		if !show_hidden && e.hidden {
 			continue
 		}
@@ -778,6 +874,7 @@ fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
 		} else {
 			file_n++
 		}
+		total_b += e.size
 	}
 	use_size := total_b > 0
 	for e in pane.filtered {
@@ -794,7 +891,9 @@ fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
 		if a.size != b.size {
 			return if a.size > b.size { -1 } else { 1 }
 		}
-		return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
+		al := a.name.to_lower()
+		bl := b.name.to_lower()
+		return if al < bl { -1 } else if al > bl { 1 } else { 0 }
 	})
 	pane.cached_total_bytes = total_b
 	pane.cached_dir_count = dir_n
@@ -814,8 +913,8 @@ pub fn (mut s AppState) select_row(side domain.PaneSide, idx int) {
 	pane.selected_idx = idx
 	pane.selected_path = pane.filtered[idx].path
 	s.preview_hash = ''
-	// Graph edges are cached per folder — only refresh on directory switch, not every click!
-	if s.graph_cache_path != pane.path {
+	// Graph edges are cached per folder and only scanned while Graph mode is visible.
+	if s.mode == .graph && s.graph_cache_path != pane.path {
 		s.refresh_graph_edges()
 	}
 	s.refresh_preview()
@@ -893,26 +992,43 @@ pub fn (mut s AppState) toggle_sort(side domain.PaneSide, field domain.SortField
 	s.apply_filter(side)
 }
 
-pub fn (mut s AppState) move_selection(delta int, visible_rows int) {
+pub fn (mut s AppState) move_selection(delta int, visible_rows int, cols int) {
 	mut pane := s.active_pane_mut()
-	if pane.filtered.len == 0 {
+	n := pane.filtered.len
+	if n == 0 {
 		return
 	}
 	mut next := pane.selected_idx + delta
 	if next < 0 {
 		next = 0
 	}
-	if next >= pane.filtered.len {
-		next = pane.filtered.len - 1
+	if next >= n {
+		next = n - 1
 	}
 	pane.selected_idx = next
 	pane.selected_path = pane.filtered[next].path
-	if next < pane.scroll_offset {
-		pane.scroll_offset = next
-	} else if visible_rows > 0 && next >= pane.scroll_offset + visible_rows {
-		pane.scroll_offset = next - visible_rows + 1
+	vis := math.max(1, visible_rows)
+	c := math.max(1, cols)
+	if pane.view_mode == .grid && c > 1 {
+		row_next := next / c
+		row_first := pane.scroll_offset / c
+		if row_next < row_first {
+			pane.scroll_offset = row_next * c
+		} else if row_next >= row_first + vis {
+			pane.scroll_offset = (row_next - vis + 1) * c
+		}
+	} else {
+		if next < pane.scroll_offset {
+			pane.scroll_offset = next
+		} else if vis > 0 && next >= pane.scroll_offset + vis {
+			pane.scroll_offset = next - vis + 1
+		}
 	}
 	s.preview_hash = ''
+	if s.mode == .graph && s.graph_cache_path != pane.path {
+		s.refresh_graph_edges()
+	}
+	s.status = 'Selected: ${pane.filtered[next].name}'
 	s.refresh_preview()
 }
 
@@ -1069,11 +1185,17 @@ pub fn (mut s AppState) run_queue() {
 
 pub fn (mut s AppState) tick() bool {
 	s.telemetry.sample()
+	s.tick_count++
 	mut changed := false
-	if s.telemetry.cpu_pct != s.last_cpu_pct || s.telemetry.ram_pct != s.last_ram_pct {
-		s.last_cpu_pct = s.telemetry.cpu_pct
-		s.last_ram_pct = s.telemetry.ram_pct
-		changed = true
+	cpu_delta := math.abs(f64(s.telemetry.cpu_pct - s.last_cpu_pct))
+	ram_delta := math.abs(f64(s.telemetry.ram_pct - s.last_ram_pct))
+	// Sample every tick but only repaint for telemetry on meaningful shifts or every ~4.5s.
+	if s.last_cpu_pct < 0 || cpu_delta >= 6.0 || ram_delta >= 3.0 || s.tick_count % 3 == 0 {
+		if s.telemetry.cpu_pct != s.last_cpu_pct || s.telemetry.ram_pct != s.last_ram_pct {
+			s.last_cpu_pct = s.telemetry.cpu_pct
+			s.last_ram_pct = s.telemetry.ram_pct
+			changed = true
+		}
 	}
 	s.scan_mu.lock()
 	dirty_stats := s.stats_dirty
@@ -1231,9 +1353,10 @@ pub fn (mut s AppState) scan_duplicates() {
 		}
 	}
 	s.search_results = dup_entries
+	s.search_page = 0
 	s.dup_summary = '${groups.len} duplicate group(s) (${total_dups} files) found!'
 	s.status = s.dup_summary
-	s.mode = .search
+	s.set_mode(.search)
 }
 
 pub fn (mut s AppState) check_updates() {
@@ -1465,6 +1588,10 @@ pub fn (mut s AppState) compute_selected_hash() {
 		s.preview_hash = 'N/A (not a regular file)'
 		return
 	}
+	if entry.path.contains('::') {
+		s.preview_hash = 'N/A (virtual archive entry)'
+		return
+	}
 	if s.using_demo {
 		s.preview_hash = 'demo-sha256:e3b0c44298fc1c149afbf4c8996fb924'
 		s.status = 'Computed demo hash for ${entry.name}'
@@ -1480,6 +1607,7 @@ pub fn (mut s AppState) compute_selected_hash() {
 
 pub fn (mut s AppState) run_everything_search(query string) {
 	s.search_query = query
+	s.search_page = 0
 	if !s.everything.available {
 		s.status = s.everything.message
 		return
@@ -1491,11 +1619,13 @@ pub fn (mut s AppState) run_everything_search(query string) {
 	}
 	ms := sw.elapsed().milliseconds()
 	s.search_results = hits
+	s.search_page = 0
 	s.status = 'Everything search "${query}": ${hits.len} match(es) in ${ms} ms.'
 }
 
 pub fn (mut s AppState) run_search(query string) {
 	s.search_query = query
+	s.search_page = 0
 	q := query.trim_space().to_lower()
 	if q.len == 0 {
 		s.search_results = []domain.Entry{}
@@ -1541,6 +1671,14 @@ pub fn (mut s AppState) run_search(query string) {
 pub fn (mut s AppState) toggle_plugin(id string) {
 	for i := 0; i < s.plugins.len; i++ {
 		if s.plugins[i].id == id {
+			if s.plugins[i].builtin {
+				s.status = '${s.plugins[i].name} is a detected system capability (read-only).'
+				return
+			}
+			if !s.plugins[i].available {
+				s.status = 'Cannot enable ${s.plugins[i].name}: entrypoint "${s.plugins[i].entrypoint}" is missing.'
+				return
+			}
 			s.plugins[i] = domain.PluginManifest{
 				...s.plugins[i]
 				enabled: !s.plugins[i].enabled
@@ -1550,6 +1688,54 @@ pub fn (mut s AppState) toggle_plugin(id string) {
 			return
 		}
 	}
+}
+
+pub fn (mut s AppState) run_plugin(id string) {
+	mut found := domain.PluginManifest{}
+	mut exists := false
+	for pl in s.plugins {
+		if pl.id == id {
+			found = pl
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		return
+	}
+	if !found.available {
+		s.status = '${found.name} unavailable: entrypoint "${found.entrypoint}" is missing.'
+		return
+	}
+	if !found.enabled {
+		s.status = 'Enable ${found.name} before running it.'
+		return
+	}
+	if 'report_export' !in found.capabilities {
+		s.status = '${found.name} exposes no runnable command.'
+		return
+	}
+	target := s.active_pane_ref().path
+	res := plugins.run_report_plugin(found, target)
+	if !res.ok {
+		s.status = '${found.name} failed: ${res.message}'
+		return
+	}
+	mut fname := 'atlas_disk_report.txt'
+	mut out_path := domain.normalize_join(target, fname)
+	mut n := 2
+	for s.provider.exists(out_path) {
+		fname = 'atlas_disk_report_${n}.txt'
+		out_path = domain.normalize_join(target, fname)
+		n++
+	}
+	s.provider.write_bytes(out_path, res.output.bytes()) or {
+		s.status = '${found.name}: could not write report: ${err.msg()}'
+		return
+	}
+	s.reload_both()
+	s.select_by_path(out_path)
+	s.status = '${found.name}: ${res.message} Saved ${fname}.'
 }
 
 pub fn (mut s AppState) refresh_preview() {
@@ -1575,6 +1761,10 @@ pub fn (mut s AppState) refresh_preview() {
 	}
 	if entry.kind == .symlink {
 		s.preview_text = 'Symbolic link\nSource: ${entry.path}\nTarget: ${entry.target}'
+		return
+	}
+	if entry.path.contains('::') {
+		s.preview_text = 'Archive entry (virtual)\nPath: ${entry.path}\nSize: ${domain.format_bytes(entry.size)}'
 		return
 	}
 	if !s.using_demo && entry.kind == .archive && os.exists(entry.path) {

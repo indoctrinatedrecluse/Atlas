@@ -110,6 +110,10 @@ pub fn (mut idx SQLiteIndex) save_search(name string, query string) ! {
 	idx.db.exec_param2('INSERT OR REPLACE INTO saved_searches(name, query) VALUES (?, ?);', name, query)!
 }
 
+pub fn (mut idx SQLiteIndex) delete_search(query string) ! {
+	idx.db.exec_param('DELETE FROM saved_searches WHERE query = ?;', query)!
+}
+
 pub fn (idx &SQLiteIndex) list_saved_searches() []string {
 	rows := idx.db.exec('SELECT query FROM saved_searches ORDER BY name;') or { return []string{} }
 	return rows.map(it.vals[0])
@@ -135,25 +139,56 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 	if q.len == 0 {
 		return []domain.Entry{}
 	}
+	// Apply facet filters inside SQL before LIMIT so filtered searches never come up empty.
+	mut extra_clauses := []string{}
+	mut extra_params := []string{}
+	if query.extensions.len > 0 {
+		mut marks := []string{cap: query.extensions.len}
+		for ext in query.extensions {
+			marks << '?'
+			extra_params << ext
+		}
+		extra_clauses << 'e.extension IN (${marks.join(', ')})'
+	}
+	if query.min_size > 0 {
+		extra_clauses << 'e.size >= ?'
+		extra_params << query.min_size.str()
+	}
+	if query.max_size > 0 {
+		extra_clauses << 'e.size <= ?'
+		extra_params << query.max_size.str()
+	}
+	if query.dirs_only {
+		extra_clauses << "e.kind = 'dir'"
+	}
+	if query.files_only {
+		extra_clauses << "e.kind != 'dir'"
+	}
+	extra_sql := if extra_clauses.len > 0 { ' AND ' + extra_clauses.join(' AND ') } else { '' }
+	cols := 'e.path, e.provider_id, e.name, e.kind, e.size, e.modified, e.extension, e.tags'
 	mut rows := []sqlite.Row{}
 	if idx.has_fts5 {
 		fts_q := sanitize_fts_query(q)
 		if fts_q.len > 0 {
-			rows = idx.db.exec_param('SELECT e.path, e.provider_id, e.name, e.kind, e.size, e.modified, e.extension, e.tags
+			mut params := [fts_q]
+			params << extra_params
+			rows = idx.db.exec_param_many('SELECT ${cols}
 				FROM entries_fts f
 				JOIN entries e ON e.path = f.path
-				WHERE entries_fts MATCH ?
-				LIMIT 250;', fts_q) or {
+				WHERE entries_fts MATCH ?${extra_sql}
+				LIMIT 80;', params) or {
 				[]sqlite.Row{}
 			}
 		}
 	}
 	if rows.len == 0 {
 		like := '%${q}%'
-		rows = idx.db.exec_param_many('SELECT path, provider_id, name, kind, size, modified, extension, tags
-			FROM entries
-			WHERE name LIKE ? OR extension LIKE ? OR tags LIKE ? OR path LIKE ?
-			LIMIT 250;', [like, like, like, like]) or {
+		mut params := [like, like, like, like]
+		params << extra_params
+		rows = idx.db.exec_param_many('SELECT ${cols}
+			FROM entries e
+			WHERE (e.name LIKE ? OR e.extension LIKE ? OR e.tags LIKE ? OR e.path LIKE ?)${extra_sql}
+			LIMIT 80;', params) or {
 			return []domain.Entry{}
 		}
 	}
@@ -167,21 +202,6 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 		}
 		ext := r.vals[6]
 		sz := r.vals[4].i64()
-		if query.extensions.len > 0 && ext !in query.extensions {
-			continue
-		}
-		if query.min_size > 0 && sz < query.min_size {
-			continue
-		}
-		if query.max_size > 0 && sz > query.max_size {
-			continue
-		}
-		if query.dirs_only && kind != .dir {
-			continue
-		}
-		if query.files_only && kind == .dir {
-			continue
-		}
 		tags := if r.vals[7].len > 0 { r.vals[7].split(' ') } else { []string{} }
 		out << domain.Entry{
 			path:        r.vals[0]
@@ -192,9 +212,6 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 			modified:    r.vals[5].i64()
 			extension:   ext
 			tags:        tags
-		}
-		if out.len >= 80 {
-			break
 		}
 	}
 	return out

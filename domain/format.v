@@ -88,7 +88,13 @@ pub fn asset_category(e Entry) string {
 // sort_entries always keeps directories grouped ahead of files.
 pub fn sort_entries(entries []Entry, field SortField, dir SortDir) []Entry {
 	mut out := entries.clone()
-	out.sort_with_compare(fn [field, dir] (a &Entry, b &Entry) int {
+	sort_entries_in_place(mut out, field, dir)
+	return out
+}
+
+// sort_entries_in_place sorts an owned slice without cloning it first.
+pub fn sort_entries_in_place(mut entries []Entry, field SortField, dir SortDir) {
+	entries.sort_with_compare(fn [field, dir] (a &Entry, b &Entry) int {
 		a_dir := a.kind == .dir
 		b_dir := b.kind == .dir
 		if a_dir != b_dir {
@@ -120,7 +126,6 @@ pub fn sort_entries(entries []Entry, field SortField, dir SortDir) []Entry {
 		}
 		return if dir == .asc { cmp } else { -cmp }
 	})
-	return out
 }
 
 // breadcrumbs splits a path into navigable (label, full_path) segments.

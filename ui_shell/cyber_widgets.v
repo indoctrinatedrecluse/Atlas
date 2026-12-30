@@ -240,6 +240,17 @@ pub fn section_icon(id string, kind string, frame ui.Rect, color u32) ui.Element
 				ui.path_close(),
 			]
 		}
+		'quick' {
+			[
+				ui.path_move_to(w * 0.5, 1),
+				ui.path_line_to(w * 0.5, h * 0.62),
+				ui.path_move_to(w * 0.22, h * 0.38),
+				ui.path_line_to(w * 0.5, h * 0.68),
+				ui.path_line_to(w * 0.78, h * 0.38),
+				ui.path_move_to(1, h - 1.5),
+				ui.path_line_to(w - 1, h - 1.5),
+			]
+		}
 		'activity' {
 			[
 				ui.path_move_to(1, h * 0.6),
@@ -439,44 +450,78 @@ pub fn iso_cluster_card(id string, frame ui.Rect, entry domain.Entry, accent u32
 		ui.path_line_to(10, h - 1),
 		ui.path_close(),
 	]
-	top_bevel := chamfer_path(w - 4, h - 6, 10.0)
+	top_bevel := chamfer_path(w - 4, h - 6, math.min(10.0, w * 0.12))
 	meta := if entry.kind == .dir {
-		'${entry.item_count} items · ${domain.format_bytes(entry.size)}'
+		if entry.item_count > 0 && entry.size > 0 {
+			'${entry.item_count} it · ${domain.format_bytes(entry.size)}'
+		} else if entry.item_count > 0 {
+			'${entry.item_count} items'
+		} else {
+			'folder'
+		}
 	} else {
-		'${domain.kind_badge(entry)} · ${domain.format_bytes(entry.size)}'
+		domain.format_bytes(entry.size)
 	}
 	mut kids := [
 		ui.shape('${id}_lip', ui.rect(0, 0, w, h), depth_lip, ui.ShapeStyle{
 			fill:         accent
-			fill_opacity: if selected { 0.45 } else { 0.22 }
+			fill_opacity: if selected { 0.50 } else { 0.24 }
 		}),
 		ui.shape('${id}_face', ui.rect(0, 0, w, h), top_bevel, ui.ShapeStyle{
 			fill:           fill_col
-			fill_opacity:   if p.effects { 0.80 } else { 0.96 }
+			fill_opacity:   if p.effects { 0.82 } else { 0.97 }
 			stroke:         accent
 			stroke_width:   if selected { 2.4 } else { 1.4 }
 			stroke_opacity: 0.95
 		}),
 	]
-	if w > 64 && h > 42 {
+	if w >= 116 && h > 48 {
+		// Roomier card (Spatial grid): icon + percent row, name, meta
 		kids << entry_icon('${id}_ic', entry, ui.rect(12, 11, 18, 18), accent)
-		kids << ui.label('${id}_pct', '${pct}%', ui.rect(w - 46, 12, 34, 15), ui.TextStyle{
-			color:       accent
-			size:        9
-			font_family: mono_font
-			bold:        true
-			align:       .right
-		})
-		kids << ui.label('${id}_nm', text_trunc(entry.name, 20), ui.rect(12, 34, w - 24, 20), ui.TextStyle{
+		if pct > 0 {
+			kids << ui.label('${id}_pct', '${pct}%', ui.rect(w - 46, 12, 34, 15), ui.TextStyle{
+				color:       accent
+				size:        9
+				font_family: mono_font
+				bold:        true
+				align:       .right
+			})
+		}
+		kids << ui.label('${id}_nm', text_trunc(entry.name, 18), ui.rect(12, 34, w - 24, 20), ui.TextStyle{
 			color: if selected { p.yellow } else { p.ink }
 			size:  13
 			bold:  true
 		})
-		if h > 64 {
-			kids << ui.label('${id}_mt', meta, ui.rect(12, 55, w - 24, 16), ui.TextStyle{
+		if h > 66 {
+			kids << ui.label('${id}_mt', meta, ui.rect(12, 55, w - 24, 14), ui.TextStyle{
 				color:       p.ink_muted
 				size:        9
 				font_family: mono_font
+			})
+		}
+	} else if w > 58 && h > 36 {
+		// Compact card (dock tile): icon + percent, truncated name, tight meta
+		kids << entry_icon('${id}_ic', entry, ui.rect(8, 7, 13, 13), accent)
+		if pct > 0 && w > 70 {
+			kids << ui.label('${id}_pct', '${pct}%', ui.rect(w - 34, 7, 26, 13), ui.TextStyle{
+				color:       accent
+				size:        8
+				font_family: mono_font
+				bold:        true
+				align:       .right
+			})
+		}
+		kids << ui.label('${id}_nm', text_trunc(entry.name, 12), ui.rect(8, 22, w - 16, 15), ui.TextStyle{
+			color: if selected { p.yellow } else { p.ink }
+			size:  9
+			bold:  true
+		})
+		if h > 46 {
+			kids << ui.label('${id}_mt', meta, ui.rect(8, h - 20, w - 16, 12), ui.TextStyle{
+				color:       accent
+				size:        7
+				font_family: mono_font
+				bold:        true
 			})
 		}
 	} else if w > 36 && h > 22 {

@@ -24,10 +24,10 @@ pub fn build_browser_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 
 	mut children := [
 		build_tab_bar(state, ui.rect(0, 0, bounds.width, tab_bar_h), p),
-		build_pane('left', .left, state.left, state.active_pane == .left, state.selected_paths, state.density, state.using_demo, ui.rect(0, top_y, pane_w, top_h), p),
+		build_pane('left', .left, state.left, state.active_pane == .left, state.selected_paths, state.density, state.using_demo, state.pane_split, ui.rect(0, top_y, pane_w, top_h), p),
 		// Draggable vertical pane divider handle
 		ui.view('split_pane', ui.rect(pane_w + 1.0, top_y + 10.0, gap - 2.0, top_h - 20.0), box_flat(if pane_drag { p.cyan } else { p.border_soft }, 2), []ui.Element{}),
-		build_pane('right', .right, state.right, state.active_pane == .right, state.selected_paths, state.density, state.using_demo, ui.rect(pane_w + gap, top_y, bounds.width - pane_w - gap, top_h), p),
+		build_pane('right', .right, state.right, state.active_pane == .right, state.selected_paths, state.density, state.using_demo, state.pane_split, ui.rect(pane_w + gap, top_y, bounds.width - pane_w - gap, top_h), p),
 	]
 
 	if dock_h > 0 {
@@ -46,7 +46,7 @@ fn build_tab_bar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 		active := i == state.active_tab_idx
 		lbl := text_trunc(tab.title, 14)
 		tw := math.min(132.0, math.max(76.0, f64(lbl.len) * 7.2 + 34.0))
-		if tx + tw + 34.0 > frame.width {
+		if tx + tw + 34.0 > frame.width - 146.0 {
 			break
 		}
 		kids << ui.button_view('tab_sel_${i}', ui.rect(tx, 1, tw, frame.height - 2), box_bordered(if active { p.bg_panel } else { p.bg_surface }, if active { p.cyan } else { p.border_soft }, 4, 1), [
@@ -92,7 +92,7 @@ fn build_tab_bar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 	return ui.view('tab_bar', frame, box_flat_transparent(), kids)
 }
 
-fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active bool, multi_sel map[string]bool, density domain.ViewDensity, using_demo bool, frame ui.Rect, p Palette) ui.Element {
+fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active bool, multi_sel map[string]bool, density domain.ViewDensity, using_demo bool, split f64, frame ui.Rect, p Palette) ui.Element {
 	border_col := if is_active { p.border_focus } else { p.border }
 	header_h := 34.0
 	filter_h := 30.0
@@ -213,7 +213,7 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 	list_h := math.max(50.0, frame.height - list_y - footer_h - 1.0)
 
 	if pane.view_mode == .list {
-		name_w := math.max(90.0, frame.width - 210.0)
+		name_w := math.max(90.0, frame.width - 208.0)
 		type_x := 28.0 + name_w
 		size_x := type_x + 48.0
 		mod_x := size_x + 66.0
@@ -279,11 +279,22 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 			align:       .center
 		})
 	} else {
-		foot_kids << ui.label('${prefix}_ft_sel', sel_info, ui.rect(164, 4, math.max(30.0, frame.width - 236), 16), ui.TextStyle{
+		foot_kids << ui.label('${prefix}_ft_sel', sel_info, ui.rect(164, 4, math.max(30.0, frame.width - 316), 16), ui.TextStyle{
 			color: p.yellow
 			size:  9
 			bold:  true
 		})
+	}
+	// Interactive pane-split ratio track (5 presets: 25% .. 75%) — mirrors the golden split knob!
+	if frame.width > 360 {
+		ratio_x := frame.width - 146.0
+		split_idx := int(math.max(0.0, math.min(4.0, math.round((math.max(0.25, math.min(0.75, split)) - 0.25) / 0.125))))
+		for k := 0; k < 5; k++ {
+			seg_col := if k == split_idx { p.yellow } else { p.border_soft }
+			foot_kids << ui.button('${prefix}_ratio_${k}', '', ui.rect(ratio_x + f64(k) * 14.0, 6.0, 12.0, 12.0), box_flat(seg_col, 2), ui.TextStyle{
+				size: 1
+			})
+		}
 	}
 	foot_kids << ui.button('${prefix}_pg_up', 'Pg-', ui.rect(frame.width - 66, 2, 29, 19), box_bordered(p.bg_panel_alt, p.border, 3, 1), ui.TextStyle{
 		color:       p.ink_muted
@@ -617,6 +628,7 @@ fn build_bottom_dock(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 		mgap := 5.0
 		tw := (map_box.width - mgap * f64(mcols - 1)) / f64(mcols)
 		th := (map_box.height - mgap * f64(mrows - 1)) / f64(mrows)
+		total_sz := active_pane.cached_total_bytes
 		for i := 0; i < max_clusters; i++ {
 			e := ranked[i]
 			mc := i % mcols
@@ -626,35 +638,8 @@ fn build_bottom_dock(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 			sel := e.path == active_pane.selected_path
 			accent := if sel { p.yellow } else { p.entry_color(e) }
 			tbg := if sel { p.yellow_dim } else { tile_color(e, p) }
-			sub_sz := if e.kind == .dir {
-				if e.size > 0 { domain.format_bytes(e.size) } else { 'DIR' }
-			} else {
-				domain.format_bytes(e.size)
-			}
-			map_kids << ui.button_view('dock_tile_${i}', ui.rect(tx, ty, tw, th), ui.BoxStyle{
-				bg:            tbg
-				radius:        4
-				opacity:       0.88
-				border_color:  accent
-				border_left:   if sel { 2.0 } else { 1.0 }
-				border_top:    if sel { 2.0 } else { 1.0 }
-				border_right:  if sel { 2.0 } else { 1.0 }
-				border_bottom: if sel { 2.0 } else { 1.0 }
-				shadow:        if p.effects && sel { ui.BoxShadow{ color: p.yellow, opacity: 0.28, blur: 8.0 } } else { ui.BoxShadow{} }
-			}, [
-				entry_icon('dock_ti_${i}', e, ui.rect(7, 7, 13, 13), accent),
-				ui.label('dock_tl_${i}', text_trunc(e.name, 12), ui.rect(23, 6, math.max(10.0, tw - 28), 16), ui.TextStyle{
-					color: if sel { p.yellow } else { p.ink }
-					size:  9
-					bold:  true
-				}),
-				ui.label('dock_ts_${i}', sub_sz, ui.rect(8, math.max(24.0, th - 20), math.max(10.0, tw - 16), 14), ui.TextStyle{
-					color:       accent
-					size:        9
-					font_family: mono_font
-					bold:        true
-				}),
-			])
+			pct := if total_sz > 0 && e.size > 0 { int(math.round(f64(e.size) / f64(total_sz) * 100.0)) } else { 0 }
+			map_kids << iso_cluster_card('dock_tile_${i}', ui.rect(tx, ty, tw, th), e, accent, tbg, sel, pct, p)
 		}
 	}
 

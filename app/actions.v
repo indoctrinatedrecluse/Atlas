@@ -1,7 +1,10 @@
 module app
 
+import os
 import domain
 import fs
+import ops
+import plugins
 
 // ── Multi-selection & Batch Ops ───────────────────────────────────────────
 
@@ -148,8 +151,11 @@ pub fn (mut s AppState) apply_batch_rename(pattern string) {
 			continue
 		}
 		job := s.engine.enqueue(.rename, e.path, dst, .skip)
-		s.engine.run_job_by_id(job.id, mut s.provider)
-		renamed++
+		if res := s.engine.run_job_by_id(job.id, mut s.provider) {
+			if res.status == .completed {
+				renamed++
+			}
+		}
 	}
 	s.clear_selection()
 	s.reload_both()
@@ -162,6 +168,10 @@ pub fn (mut s AppState) create_empty_file(name string) {
 		return
 	}
 	dst := domain.normalize_join(s.active_pane_ref().path, trimmed)
+	if s.provider.exists(dst) {
+		s.status = '"${trimmed}" already exists.'
+		return
+	}
 	s.provider.write_bytes(dst, []u8{}) or {
 		s.status = 'Failed to create file: ${err.msg()}'
 		return
@@ -194,8 +204,23 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 	}
 	base_dir := s.active_pane_ref().path
 	names := items.map(it.name)
-	zip_name := if items.len == 1 { '${items[0].name}.zip' } else { 'atlas_bundle_${items.len}.zip' }
-	out_zip := domain.normalize_join(base_dir, zip_name)
+	stem := if items.len == 1 {
+		if items[0].kind == .file && domain.is_archive_ext(domain.file_ext(items[0].name)) {
+			items[0].name.all_before_last('.')
+		} else {
+			items[0].name
+		}
+	} else {
+		'atlas_bundle_${items.len}'
+	}
+	mut zip_name := '${stem}.zip'
+	mut out_zip := domain.normalize_join(base_dir, zip_name)
+	mut suffix := 1
+	for s.provider.exists(out_zip) && suffix < 100 {
+		zip_name = '${stem}_archive${suffix}.zip'
+		out_zip = domain.normalize_join(base_dir, zip_name)
+		suffix++
+	}
 	fs.create_zip_archive(base_dir, names, out_zip) or {
 		s.status = 'Zip failed: ${err.msg()}'
 		return
@@ -215,7 +240,7 @@ pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 		s.status = 'Select an archive file first.'
 		return
 	}
-	base_name := entry.name.all_before_last('.')
+	base_name := archive_base_name(entry.name)
 	target_parent := if to_other { s.other_pane_ref().path } else { domain.parent_path(entry.path) }
 	dst_dir := domain.normalize_join(target_parent, base_name)
 	fs.extract_archive(entry.path, dst_dir) or {
@@ -226,6 +251,17 @@ pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 	s.status = 'Extracted ${entry.name} -> ${dst_dir}'
 }
 
+fn archive_base_name(name string) string {
+	lower := name.to_lower()
+	for compound in ['.tar.gz', '.tar.bz2', '.tar.xz', '.tar.zst', '.tgz'] {
+		if lower.ends_with(compound) && name.len > compound.len {
+			return name[..name.len - compound.len]
+		}
+	}
+	base := name.all_before_last('.')
+	return if base.len > 0 { base } else { name }
+}
+
 // ── Context Menu & OS Shell Actions ──────────────────────────────────────
 
 pub fn (mut s AppState) open_context_menu(x f64, y f64) {
@@ -234,35 +270,136 @@ pub fn (mut s AppState) open_context_menu(x f64, y f64) {
 	s.ctx_open = true
 }
 
-pub fn (mut s AppState) close_context_menu() {
-	s.ctx_open = false
+pub fn (mut s AppState) open_context_menu_for(kind CtxKind, x f64, y f64, target string, index int, label string, id string, side domain.PaneSide) {
+	s.ctx_kind = kind
+	s.ctx_target = target
+	s.ctx_index = index
+	s.ctx_label = label
+	s.ctx_id = id
+	s.ctx_side = side
+	s.open_context_menu(x, y)
 }
 
-pub fn (mut s AppState) open_selected_default() {
-	entry := s.active_pane_ref().selected_entry() or { return }
-	msg := fs.open_default_app(entry.path) or {
+pub fn (mut s AppState) close_context_menu() {
+	s.ctx_open = false
+	s.ctx_kind = .none
+	s.ctx_target = ''
+	s.ctx_index = -1
+	s.ctx_label = ''
+	s.ctx_id = ''
+}
+
+// ctx_entry_path resolves the target path captured when the context menu opened,
+// falling back to the active pane selection for item menus.
+pub fn (s &AppState) ctx_entry_path() string {
+	if s.ctx_target.len > 0 {
+		return s.ctx_target
+	}
+	if sel := s.active_pane_ref().selected_entry() {
+		return sel.path
+	}
+	return ''
+}
+
+// ctx_selected_entry returns the entry under the context menu when available.
+pub fn (s &AppState) ctx_selected_entry() ?domain.Entry {
+	if s.ctx_target.len > 0 {
+		pane := s.active_pane_ref()
+		for e in pane.filtered {
+			if e.path == s.ctx_target {
+				return e
+			}
+		}
+		for e in pane.entries {
+			if e.path == s.ctx_target {
+				return e
+			}
+		}
+		if s.ctx_label.len > 0 {
+			return domain.Entry{
+				path:      s.ctx_target
+				name:      s.ctx_label
+				kind:      if s.ctx_target.ends_with('/') { .dir } else { .file }
+				extension: domain.file_ext(s.ctx_target)
+			}
+		}
+	}
+	return s.active_pane_ref().selected_entry()
+}
+
+pub fn (mut s AppState) open_path_default(path string) {
+	if path.len == 0 {
+		return
+	}
+	msg := fs.open_default_app(path) or {
 		s.status = 'Open failed: ${err.msg()}'
 		return
 	}
 	s.status = msg
 }
 
-pub fn (mut s AppState) open_selected_with() {
-	entry := s.active_pane_ref().selected_entry() or { return }
-	msg := fs.open_with_dialog(entry.path) or {
+pub fn (mut s AppState) open_path_with(path string) {
+	if path.len == 0 {
+		return
+	}
+	msg := fs.open_with_dialog(path) or {
 		s.status = 'Open With failed: ${err.msg()}'
 		return
 	}
 	s.status = msg
 }
 
-pub fn (mut s AppState) open_selected_vscode() {
-	entry := s.active_pane_ref().selected_entry() or { return }
-	msg := fs.open_in_vscode(entry.path) or {
+pub fn (mut s AppState) open_path_vscode(path string) {
+	if path.len == 0 {
+		return
+	}
+	msg := fs.open_in_vscode(path) or {
 		s.status = 'VS Code: ${err.msg()}'
 		return
 	}
 	s.status = msg
+}
+
+pub fn (mut s AppState) reveal_path_explorer(path string) {
+	if path.len == 0 {
+		return
+	}
+	msg := fs.reveal_in_explorer(path) or {
+		s.status = 'Explorer: ${err.msg()}'
+		return
+	}
+	s.status = msg
+}
+
+// open_terminal_in launches the detected terminal inside path (or the active
+// folder in demo mode, where virtual paths do not exist on disk).
+pub fn (mut s AppState) open_terminal_in(path string) {
+	mut target := path
+	if s.using_demo || target.len == 0 {
+		target = os.getwd()
+	} else if target.contains('::') {
+		target = domain.parent_path(target.all_before('::'))
+	}
+	msg := fs.open_terminal_at(target) or {
+		s.status = 'Terminal launch failed: ${err.msg()}'
+		return
+	}
+	s.status = msg
+}
+
+pub fn (mut s AppState) open_selected_default() {
+	entry := s.active_pane_ref().selected_entry() or { return }
+	s.open_path_default(entry.path)
+}
+
+pub fn (mut s AppState) open_selected_with() {
+	entry := s.active_pane_ref().selected_entry() or { return }
+	s.open_path_with(entry.path)
+}
+
+pub fn (mut s AppState) open_selected_vscode() {
+	entry := s.active_pane_ref().selected_entry() or { return }
+	s.open_path_vscode(entry.path)
 }
 
 pub fn (mut s AppState) reveal_selected_explorer(use_dir bool) {
@@ -273,11 +410,259 @@ pub fn (mut s AppState) reveal_selected_explorer(use_dir bool) {
 	} else {
 		s.active_pane_ref().path
 	}
-	msg := fs.reveal_in_explorer(target) or {
-		s.status = 'Explorer: ${err.msg()}'
+	s.reveal_path_explorer(target)
+}
+
+// ── Clipboard (Cut / Copy / Paste) ───────────────────────────────────────
+
+pub fn (mut s AppState) clip_copy_selected() {
+	items := s.active_selected_entries()
+	if items.len == 0 {
+		s.status = 'Select one or more items to copy.'
 		return
 	}
-	s.status = msg
+	s.clip_paths = items.map(it.path)
+	s.clip_op = 'copy'
+	s.status = 'Copied ${items.len} item(s) to ATLAS clipboard (Ctrl+V to paste).'
+}
+
+pub fn (mut s AppState) clip_cut_selected() {
+	items := s.active_selected_entries()
+	if items.len == 0 {
+		s.status = 'Select one or more items to cut.'
+		return
+	}
+	s.clip_paths = items.map(it.path)
+	s.clip_op = 'cut'
+	s.status = 'Cut ${items.len} item(s) — paste into a folder to move.'
+}
+
+pub fn (mut s AppState) clip_clear() {
+	s.clip_paths = []string{}
+	s.clip_op = ''
+}
+
+pub fn (mut s AppState) clip_paste_into(dir string) {
+	if s.clip_paths.len == 0 {
+		s.status = 'ATLAS clipboard is empty.'
+		return
+	}
+	if dir.len == 0 || dir.contains('::') {
+		s.status = 'Cannot paste into a virtual archive path.'
+		return
+	}
+	cut := s.clip_op == 'cut'
+	mut pasted := 0
+	mut skipped := 0
+	for src in s.clip_paths {
+		name := src.all_after_last('/')
+		if name.len == 0 {
+			continue
+		}
+		if dir == src || dir.starts_with(src + '/') {
+			skipped++
+			continue
+		}
+		dst := domain.normalize_join(dir, name)
+		if dst == src {
+			skipped++
+			continue
+		}
+		job := if cut {
+			s.engine.enqueue(.move, src, dst, .skip)
+		} else {
+			s.engine.enqueue(.copy, src, dst, .rename_copy)
+		}
+		if res := s.engine.run_job_by_id(job.id, mut s.provider) {
+			if res.status == .completed {
+				pasted++
+			}
+		}
+	}
+	if cut && pasted > 0 {
+		s.clip_clear()
+	}
+	if pasted > 0 {
+		s.clear_selection()
+		s.reload_both()
+	}
+	verb := if cut { 'Moved' } else { 'Pasted' }
+	if pasted > 0 {
+		extra := if skipped > 0 { ' (${skipped} skipped)' } else { '' }
+		s.status = '${verb} ${pasted} item(s) -> ${dir}${extra}'
+	} else if skipped > 0 {
+		s.status = 'Cannot paste a folder into itself.'
+	} else {
+		s.status = 'Nothing pasted (target may already exist).'
+	}
+}
+
+// ── Workspace Tabs & Bookmarks ────────────────────────────────────────────
+
+pub fn (mut s AppState) duplicate_tab(idx int) {
+	if idx < 0 || idx >= s.tabs.len {
+		return
+	}
+	s.sync_active_tab()
+	src := s.tabs[idx]
+	s.tabs << WorkspaceTab{
+		title:      src.title
+		left_path:  src.left_path
+		right_path: src.right_path
+	}
+	s.active_tab_idx = s.tabs.len - 1
+	s.navigate(.left, src.left_path, false)
+	s.navigate(.right, src.right_path, false)
+	s.status = 'Duplicated tab "${src.title}".'
+}
+
+pub fn (mut s AppState) close_other_tabs(idx int) {
+	if idx < 0 || idx >= s.tabs.len || s.tabs.len <= 1 {
+		return
+	}
+	s.sync_active_tab()
+	keep := s.tabs[idx]
+	s.tabs = [keep]
+	s.active_tab_idx = 0
+	s.navigate(.left, keep.left_path, false)
+	s.navigate(.right, keep.right_path, false)
+	s.status = 'Closed other tabs.'
+}
+
+pub fn (mut s AppState) pin_path(path string) {
+	if path.len == 0 {
+		return
+	}
+	for bm in s.bookmarks {
+		if bm.path == path {
+			s.status = '${bm.label} is already pinned.'
+			return
+		}
+	}
+	label := path.all_after_last('/')
+	s.bookmarks << domain.Bookmark{
+		label: if label.len > 0 { label } else { path }
+		path:  path
+		tag:   'dir'
+	}
+	s.status = 'Pinned "${label}" to Workspaces.'
+}
+
+pub fn (mut s AppState) unpin_bookmark(idx int) {
+	if idx < 0 || idx >= s.bookmarks.len {
+		return
+	}
+	bm := s.bookmarks[idx]
+	s.bookmarks.delete(idx)
+	s.status = 'Unpinned "${bm.label}" from Workspaces.'
+}
+
+// ── Search History & Results ──────────────────────────────────────────────
+
+pub fn (mut s AppState) remove_saved_search(idx int) {
+	if idx < 0 || idx >= s.saved_searches.len {
+		return
+	}
+	q := s.saved_searches[idx]
+	s.saved_searches.delete(idx)
+	if s.idx_ready {
+		s.idx.delete_search(q) or {}
+	}
+	s.status = 'Removed saved search "${q}".'
+}
+
+pub fn (mut s AppState) clear_search() {
+	s.search_query = ''
+	s.search_results = []domain.Entry{}
+	s.search_page = 0
+	s.search_facet = ''
+	s.dup_summary = ''
+	s.dup_groups = []ops.DuplicateGroup{}
+	s.status = 'Cleared search results.'
+}
+
+pub fn (mut s AppState) open_search_hit(idx int) {
+	if idx < 0 || idx >= s.search_results.len {
+		return
+	}
+	hit := s.search_results[idx]
+	parent := if hit.kind == .dir { hit.path } else { domain.parent_path(hit.path) }
+	s.navigate(s.active_pane, parent, true)
+	s.select_by_path(hit.path)
+	s.set_mode(.browser)
+}
+
+// ── Plugins ───────────────────────────────────────────────────────────────
+
+pub fn (mut s AppState) reload_plugins() {
+	mut prev := map[string]bool{}
+	for pl in s.plugins {
+		if !pl.builtin {
+			prev[pl.id] = pl.enabled
+		}
+	}
+	s.plugins = fs.probe_system_capabilities(s.idx.has_fts5)
+	mut users := plugins.load_installed_manifests()
+	for i in 0..users.len {
+		if users[i].available && (prev[users[i].id] or { false }) {
+			users[i] = domain.PluginManifest{
+				...users[i]
+				enabled: true
+			}
+		}
+	}
+	s.plugins << users
+	s.status = 'Reloaded plugins & capabilities (${s.plugins.len} entries).'
+}
+
+pub fn (mut s AppState) reveal_plugin_dir() {
+	dir := plugins.default_manifest_dir()
+	if dir.len == 0 {
+		s.status = 'No plugins/manifests folder found.'
+		return
+	}
+	abs_dir := if os.is_abs_path(dir) { dir } else { os.join_path(os.getwd(), dir) }
+	s.reveal_path_explorer(abs_dir.replace('\\', '/'))
+}
+
+// ── Operation History Stepping ────────────────────────────────────────────
+
+pub fn (mut s AppState) undo_steps(n int) {
+	if n <= 0 {
+		return
+	}
+	mut done := 0
+	mut last := ''
+	for _ in 0..n {
+		msg := s.engine.undo_last(mut s.provider) or { break }
+		last = msg
+		done++
+	}
+	if done > 0 {
+		s.reload_both()
+		s.status = if done == 1 { last } else { 'Undid ${done} operation(s): ${last}' }
+	} else {
+		s.status = 'Nothing to undo.'
+	}
+}
+
+pub fn (mut s AppState) redo_steps(n int) {
+	if n <= 0 {
+		return
+	}
+	mut done := 0
+	mut last := ''
+	for _ in 0..n {
+		msg := s.engine.redo_last(mut s.provider) or { break }
+		last = msg
+		done++
+	}
+	if done > 0 {
+		s.reload_both()
+		s.status = if done == 1 { last } else { 'Redid ${done} operation(s): ${last}' }
+	} else {
+		s.status = 'Nothing to redo.'
+	}
 }
 
 // ── Search Facets ────────────────────────────────────────────────────────
@@ -308,6 +693,7 @@ pub fn (mut s AppState) run_search_with_facets(query string) {
 		}
 		hits := s.idx.search_all_facets(q)
 		s.search_results = hits
+		s.search_page = 0
 		mode_lbl := if s.idx.has_fts5 { 'FTS5' } else { 'SQL' }
 		s.status = '${mode_lbl} search: ${hits.len} match(es) (facet: ${if s.search_facet.len > 0 { s.search_facet.to_upper() } else { 'ALL' }}).'
 		return

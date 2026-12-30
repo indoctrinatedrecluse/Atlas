@@ -181,15 +181,19 @@ pub:
 
 pub struct PluginManifest {
 pub:
-	id           string
-	name         string
-	version      string
-	api_version  string
-	enabled      bool
-	description  string
-	permissions  []string
-	capabilities []string
-	runtime      string // e.g. 'out-of-process JSON-RPC', 'Lua sandbox'
+	id              string
+	name            string
+	version         string
+	api_version     string
+	enabled         bool
+	description     string
+	permissions     []string
+	capabilities    []string
+	runtime         string // e.g. 'out-of-process JSON-RPC', 'Lua sandbox'
+	entrypoint      string // relative executable name from manifest dir
+	entrypoint_path string // resolved absolute path when available
+	available       bool   // false when the entrypoint binary is missing
+	builtin         bool   // detected host capability (read-only status, not a toggleable plugin)
 }
 
 // StemGroup links related assets sharing a base stem (e.g. wall_spec/wall_normal/wall_roughness).

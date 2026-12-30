@@ -21,7 +21,8 @@ pub fn build_syntax_preview(id string, code string, ext string, frame ui.Rect, p
 			font_family: mono_font
 			align:       .right
 		})
-		kids << ui.label('${id}_cd_${i}', text_trunc(raw, 40), ui.rect(28, y, math.max(40.0, frame.width - 34), line_h), ui.TextStyle{
+		max_chars := int(math.max(8.0, (frame.width - 34.0) / 4.4))
+		kids << ui.label('${id}_cd_${i}', text_trunc(raw, max_chars), ui.rect(28, y, math.max(40.0, frame.width - 34), line_h), ui.TextStyle{
 			color:       col
 			size:        8
 			font_family: mono_font

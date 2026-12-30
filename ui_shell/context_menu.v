@@ -3,6 +3,7 @@ module ui_shell
 import math
 import ui
 import app
+import domain
 
 struct CtxItem {
 	id       string
@@ -12,55 +13,432 @@ struct CtxItem {
 	sep      bool
 }
 
-// build_context_menu renders ATLAS's feature-rich floating right-click menu
+fn ctx_item(id string, label string, shortcut string, color u32) CtxItem {
+	return CtxItem{
+		id:       id
+		label:    label
+		shortcut: shortcut
+		color:    color
+	}
+}
+
+fn ctx_sep(id string, label string, shortcut string, color u32) CtxItem {
+	return CtxItem{
+		id:       id
+		label:    label
+		shortcut: shortcut
+		color:    color
+		sep:      true
+	}
+}
+
+fn term_label(state &app.AppState) string {
+	return if state.terminal_label.len > 0 { state.terminal_label } else { 'Terminal' }
+}
+
+fn item_items(state &app.AppState, p Palette) []CtxItem {
+	sel := state.ctx_selected_entry()
+	e := sel or { return folder_items(state, p) }
+	multi_n := state.selected_count()
+	is_arc := e.kind == .archive
+	is_dir := e.kind == .dir
+	term_lbl := term_label(state)
+	suffix := if multi_n > 1 { ' (${multi_n})' } else { '' }
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_open', if is_arc { 'Browse Archive Inside' } else { 'Open / Preview' }, 'Enter', p.yellow)
+	items << ctx_item('ctx_open_default', 'Open in Default App', '', p.ink)
+	items << ctx_item('ctx_open_with', 'Open With...', '', p.ink)
+	items << ctx_item('ctx_open_vscode', 'Open in VS Code', '', p.cyan)
+	items << ctx_item('ctx_reveal', 'Reveal in Explorer', '', p.ink_muted)
+	if is_dir {
+		items << ctx_item('ctx_term_sel', 'Open ${term_lbl} in Folder', '', p.cyan)
+	}
+	items << ctx_sep('ctx_term', 'Open ${term_lbl} Here', '', p.cyan)
+	items << ctx_sep('ctx_cut', 'Cut${suffix}', 'Ctrl+X', p.magenta)
+	items << ctx_item('ctx_copy', 'Copy${suffix}', 'Ctrl+C', p.yellow)
+	if state.clip_paths.len > 0 {
+		items << ctx_item('ctx_paste', if is_dir { 'Paste Into Folder (${state.clip_paths.len})' } else { 'Paste Here (${state.clip_paths.len})' }, 'Ctrl+V', p.green)
+	}
+	items << ctx_item('ctx_copy_other', 'Copy to Other Pane${suffix}', 'F5', p.yellow)
+	items << ctx_item('ctx_move_other', 'Move to Other Pane${suffix}', 'F6', p.magenta)
+	if multi_n <= 1 {
+		items << ctx_item('ctx_duplicate', 'Duplicate Here', '', p.ink)
+	}
+	items << ctx_item('ctx_zip', 'Compress to .zip${suffix}', '', p.amber)
+	if is_arc && multi_n <= 1 {
+		items << ctx_item('ctx_extract_here', 'Extract Here', '', p.green)
+		items << ctx_item('ctx_extract_other', 'Extract to Other Pane', '', p.green)
+	}
+	items << ctx_sep('ctx_rename', 'Rename', 'F2', p.cyan)
+	items << ctx_item('ctx_batch_rename', 'Batch Rename Pattern...', '', p.cyan)
+	items << ctx_item('ctx_copy_path', 'Copy Full Path', '', p.ink_muted)
+	items << ctx_item('ctx_copy_name', 'Copy Name', '', p.ink_muted)
+	if multi_n <= 1 {
+		items << ctx_item('ctx_add_tag', 'Add Tag...', '', p.magenta)
+	}
+	if !is_dir && e.kind != .symlink && multi_n <= 1 {
+		items << ctx_item('ctx_hash', 'Compute SHA-256', '', p.green)
+	}
+	items << ctx_item('ctx_inspect', 'Show in Inspector', '', p.cyan)
+	items << ctx_sep('ctx_pin', if is_dir { 'Pin Folder to Workspaces' } else { 'Pin Containing Folder' }, '', p.yellow)
+	items << ctx_sep('ctx_delete', 'Delete${suffix} (${if state.use_trash { 'Trash' } else { 'Perm' }})', 'F8', p.red)
+	return items
+}
+
+fn folder_items(state &app.AppState, p Palette) []CtxItem {
+	pane := state.active_pane_ref()
+	term_lbl := term_label(state)
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_mkdir', 'New Folder', 'F7', p.green)
+	items << ctx_item('ctx_newfile', 'New Empty File', '', p.cyan)
+	if state.clip_paths.len > 0 {
+		items << ctx_item('ctx_paste', 'Paste ${state.clip_paths.len} Item(s) Here', 'Ctrl+V', p.green)
+	}
+	items << ctx_sep('ctx_term', 'Open ${term_lbl} Here', '', p.cyan)
+	items << ctx_item('ctx_select_all', 'Select All', 'Ctrl+A', p.yellow)
+	if state.selected_count() > 0 {
+		items << ctx_item('ctx_deselect', 'Clear Selection', 'Esc', p.ink_muted)
+	}
+	items << ctx_sep('ctx_sort_name', 'Sort by Name', '', p.ink)
+	items << ctx_item('ctx_sort_size', 'Sort by Size', '', p.ink)
+	items << ctx_item('ctx_sort_mod', 'Sort by Modified', '', p.ink)
+	items << ctx_item('ctx_sort_kind', 'Sort by Type', '', p.ink)
+	items << ctx_item('ctx_view_toggle', if pane.view_mode == .grid { 'Switch to List View' } else { 'Switch to Grid View' }, 'Ctrl+G', p.cyan)
+	items << ctx_item('ctx_toggle_hidden', if state.show_hidden { 'Hide Hidden Files' } else { 'Show Hidden Files' }, 'Ctrl+H', p.magenta)
+	items << ctx_sep('ctx_refresh', 'Refresh Pane', 'Ctrl+R', p.ink)
+	items << ctx_item('ctx_reveal_dir', 'Reveal Folder in Explorer', '', p.ink_muted)
+	items << ctx_item('ctx_pin', 'Pin Folder to Workspaces', '', p.yellow)
+	return items
+}
+
+fn sidebar_bm_items(state &app.AppState, p Palette) []CtxItem {
+	term_lbl := term_label(state)
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_bm_open', 'Open in Active Pane', 'Enter', p.yellow)
+	items << ctx_item('ctx_bm_open_left', 'Open in Left Pane', '', p.cyan)
+	items << ctx_item('ctx_bm_open_right', 'Open in Right Pane', '', p.cyan)
+	items << ctx_sep('ctx_bm_term', 'Open ${term_lbl} Here', '', p.cyan)
+	items << ctx_item('ctx_bm_reveal', 'Reveal in Explorer', '', p.ink_muted)
+	items << ctx_item('ctx_copy_path', 'Copy Path', '', p.ink_muted)
+	items << ctx_sep('ctx_bm_unpin', 'Unpin from Workspaces', '', p.red)
+	return items
+}
+
+fn sidebar_vol_items(state &app.AppState, p Palette) []CtxItem {
+	term_lbl := term_label(state)
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_vol_open', 'Open Drive in Active Pane', 'Enter', p.yellow)
+	items << ctx_item('ctx_vol_open_left', 'Open in Left Pane', '', p.cyan)
+	items << ctx_item('ctx_vol_open_right', 'Open in Right Pane', '', p.cyan)
+	items << ctx_sep('ctx_vol_term', 'Open ${term_lbl} at Drive Root', '', p.cyan)
+	items << ctx_item('ctx_copy_path', 'Copy Mount Path', '', p.ink_muted)
+	return items
+}
+
+fn sidebar_qa_items(state &app.AppState, p Palette) []CtxItem {
+	term_lbl := term_label(state)
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_qa_open', 'Open in Active Pane', 'Enter', p.yellow)
+	items << ctx_item('ctx_qa_open_left', 'Open in Left Pane', '', p.cyan)
+	items << ctx_item('ctx_qa_open_right', 'Open in Right Pane', '', p.cyan)
+	items << ctx_sep('ctx_qa_term', 'Open ${term_lbl} Here', '', p.cyan)
+	items << ctx_item('ctx_qa_reveal', 'Reveal in Explorer', '', p.ink_muted)
+	items << ctx_item('ctx_qa_pin', 'Pin to Workspaces', '', p.yellow)
+	return items
+}
+
+fn sidebar_tag_items(state &app.AppState, p Palette) []CtxItem {
+	cat := state.ctx_id
+	lbl := if cat.len > 0 { cat.to_upper() } else { 'TAG' }
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_tag_filter', if state.active_tag == cat { 'Clear ${lbl} Filter' } else { 'Filter by ${lbl}' }, '', p.magenta)
+	if state.active_tag.len > 0 && state.active_tag != cat {
+		items << ctx_item('ctx_tag_clear', 'Clear Active Tag Filter', '', p.ink_muted)
+	}
+	items << ctx_sep('ctx_select_all', 'Select All in Active Pane', 'Ctrl+A', p.yellow)
+	items << ctx_item('ctx_refresh', 'Refresh Panes', 'Ctrl+R', p.ink)
+	return items
+}
+
+fn tab_items(state &app.AppState, idx int, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	if idx >= 0 && idx < state.tabs.len {
+		t := state.tabs[idx]
+		if idx != state.active_tab_idx {
+			items << ctx_sep('ctx_tab_activate', 'Switch to Tab "${text_trunc(t.title, 18)}"', 'Enter', p.yellow)
+		}
+		items << ctx_item('ctx_tab_duplicate', 'Duplicate Tab', '', p.cyan)
+		if state.tabs.len > 1 {
+			items << ctx_item('ctx_tab_close', 'Close Tab', '', p.red)
+			items << ctx_sep('ctx_tab_close_others', 'Close Other Tabs', '', p.magenta)
+		}
+		items << ctx_item('ctx_tab_send_left', 'Send Left Path to Other Pane', '', p.cyan)
+		items << ctx_item('ctx_copy_path', 'Copy Tab Left Path', '', p.ink_muted)
+	}
+	if items.len == 0 {
+		items << ctx_item('ctx_new_tab', 'New Workspace Tab', 'Ctrl+T', p.green)
+	}
+	return items
+}
+
+fn tabbar_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_new_tab', 'New Workspace Tab', 'Ctrl+T', p.green)
+	if state.tabs.len > 1 {
+		items << ctx_item('ctx_tab_close', 'Close Current Tab', '', p.red)
+		items << ctx_item('ctx_tab_close_others', 'Close Other Tabs', '', p.magenta)
+	}
+	items << ctx_sep('ctx_tab_duplicate', 'Duplicate Current Tab', '', p.cyan)
+	items << ctx_item('ctx_undo', 'Undo Last Operation', 'Ctrl+Z', p.cyan)
+	items << ctx_item('ctx_redo', 'Redo Last Operation', 'Ctrl+Y', p.magenta)
+	items << ctx_sep('ctx_toggle_dock', if state.show_bottom_dock { 'Hide Bottom Dock' } else { 'Show Bottom Dock' }, '', p.ink)
+	return items
+}
+
+fn dock_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_dock_hide', 'Hide Bottom Dock', '', p.red)
+	items << ctx_sep('ctx_mode_spatial', 'Open Spatial Workspace', '', p.yellow)
+	items << ctx_item('ctx_mode_graph', 'Open Relationship Graph', '', p.magenta)
+	items << ctx_sep('ctx_refresh', 'Refresh Panes', 'Ctrl+R', p.cyan)
+	items << ctx_item('ctx_toggle_effects', if state.reduced_effects { 'Enable Neon Effects' } else { 'Reduce Neon Effects' }, '', p.ink)
+	return items
+}
+
+fn topbar_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	if state.ctx_id == 'brand' {
+		items << ctx_item('ctx_about', 'About ATLAS', '', p.yellow)
+		items << ctx_item('ctx_github', 'Open Author GitHub', '', p.cyan)
+		items << ctx_item('ctx_portfolio', 'Open Portfolio', '', p.magenta)
+		items << ctx_sep('ctx_check_update', 'Check for Updates', '', p.green)
+		return items
+	}
+	items << ctx_item('ctx_palette', 'Open Command Palette', 'Ctrl+K', p.cyan)
+	items << ctx_sep('ctx_toggle_provider', if state.using_demo { 'Switch to Local Disk (LOCAL)' } else { 'Switch to Demo MemoryFS' }, '', p.yellow)
+	items << ctx_item('ctx_toggle_dock', if state.show_bottom_dock { 'Hide Bottom Dock' } else { 'Show Bottom Dock' }, '', p.ink)
+	items << ctx_item('ctx_toggle_effects', if state.reduced_effects { 'Enable Neon Effects' } else { 'Reduce Neon Effects' }, '', p.magenta)
+	items << ctx_item('ctx_toggle_contrast', if state.high_contrast { 'Use Neon Graphite Theme' } else { 'Use High-Contrast Theme' }, '', p.yellow)
+	items << ctx_item('ctx_toggle_density', if state.density == .compact { 'Use Comfortable Rows' } else { 'Use Compact Rows' }, '', p.ink)
+	items << ctx_item('ctx_toggle_hidden', if state.show_hidden { 'Hide Hidden Files' } else { 'Show Hidden Files' }, 'Ctrl+H', p.magenta)
+	items << ctx_sep('ctx_undo', 'Undo Last Operation', 'Ctrl+Z', p.cyan)
+	items << ctx_item('ctx_redo', 'Redo Last Operation', 'Ctrl+Y', p.magenta)
+	items << ctx_sep('ctx_check_update', 'Check for Updates', '', p.green)
+	return items
+}
+
+fn inspector_tabs_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_insp_inspector', if state.inspector_tab == .inspector { '✓ INSPECTOR (Active)' } else { 'Show INSPECTOR Tab' }, '', p.yellow)
+	items << ctx_item('ctx_insp_preview', if state.inspector_tab == .preview { '✓ PREVIEW (Active)' } else { 'Show PREVIEW Tab' }, '', p.cyan)
+	items << ctx_sep('ctx_insp_info', if state.inspector_tab == .info { '✓ INFO (Active)' } else { 'Show INFO Tab' }, '', p.magenta)
+	items << ctx_item('ctx_palette', 'Open Command Palette', 'Ctrl+K', p.ink)
+	return items
+}
+
+fn inspector_info_items(p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_about', 'About ATLAS', '', p.yellow)
+	items << ctx_item('ctx_github', 'Open Author GitHub', '', p.cyan)
+	items << ctx_item('ctx_portfolio', 'Open Portfolio', '', p.magenta)
+	items << ctx_sep('ctx_check_update', 'Check for Updates', '', p.green)
+	return items
+}
+
+fn spatial_items(state &app.AppState, p Palette) []CtxItem {
+	pane := state.active_pane_ref()
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_sp_drill', 'Drill Into Selected', 'Enter', p.yellow)
+	items << ctx_item('ctx_sp_up', 'Up One Level', 'Backspace', p.cyan)
+	items << ctx_sep('ctx_sp_rescan', 'Rescan Folder Sizes', '', p.magenta)
+	if state.spatial_page > 0 {
+		items << ctx_item('ctx_sp_prev', 'Previous Page', 'PgUp', p.cyan)
+	}
+	items << ctx_item('ctx_sp_next', 'Next Page', 'PgDn', p.cyan)
+	items << ctx_sep('ctx_mode_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	items << ctx_item('ctx_select_all', 'Select All in Active Pane', 'Ctrl+A', p.yellow)
+	items << ctx_item('ctx_pin', 'Pin Folder to Workspaces', '', p.yellow)
+	items << ctx_sep('ctx_term', 'Open ${term_label(state)} Here', '', p.cyan)
+	items << ctx_item('ctx_reveal_dir', 'Reveal Folder in Explorer', '', p.ink_muted)
+	_ = pane
+	return items
+}
+
+fn graph_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_gr_refresh', 'Refresh Relationships', '', p.magenta)
+	items << ctx_item('ctx_gr_open', 'Open Selected', 'Enter', p.yellow)
+	items << ctx_sep('ctx_mode_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	items << ctx_item('ctx_mode_spatial', 'Switch to Spatial Mode', 'Ctrl+2', p.yellow)
+	items << ctx_item('ctx_select_all', 'Select All in Active Pane', 'Ctrl+A', p.ink)
+	items << ctx_item('ctx_pin', 'Pin Folder to Workspaces', '', p.yellow)
+	items << ctx_sep('ctx_term', 'Open ${term_label(state)} Here', '', p.cyan)
+	items << ctx_item('ctx_reveal_dir', 'Reveal Folder in Explorer', '', p.ink_muted)
+	return items
+}
+
+fn search_hit_items(_state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_sr_open', 'Open in Browser', 'Enter', p.yellow)
+	items << ctx_item('ctx_sr_default', 'Open in Default App', '', p.ink)
+	items << ctx_item('ctx_sr_with', 'Open With...', '', p.ink)
+	items << ctx_item('ctx_sr_vscode', 'Open in VS Code', '', p.cyan)
+	items << ctx_item('ctx_sr_reveal', 'Reveal in Explorer', '', p.ink_muted)
+	items << ctx_sep('ctx_copy_path', 'Copy Full Path', '', p.ink_muted)
+	items << ctx_item('ctx_copy_name', 'Copy Name', '', p.ink_muted)
+	items << ctx_sep('ctx_sr_pin', 'Pin Parent Folder to Workspaces', '', p.yellow)
+	return items
+}
+
+fn search_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_sr_index', 'Index Active Folders Now', '', p.yellow)
+	items << ctx_item('ctx_sr_dups', 'Find Duplicates in Active Pane', '', p.amber)
+	if state.search_results.len > 0 || state.search_query.len > 0 {
+		items << ctx_item('ctx_sr_clear', 'Clear Search Results', '', p.red)
+	}
+	items << ctx_sep('ctx_mode_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	return items
+}
+
+fn saved_query_items(_state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_sq_run', 'Run Saved Search', 'Enter', p.yellow)
+	items << ctx_sep('ctx_sq_remove', 'Remove Saved Search', '', p.red)
+	return items
+}
+
+fn operations_job_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	mut found := false
+	mut j_src := ''
+	mut j_dst := ''
+	mut j_pending := false
+	for j in state.engine.jobs {
+		if j.id == state.ctx_index {
+			found = true
+			j_src = j.src_path
+			j_dst = j.dst_path
+			j_pending = j.status == .pending
+			break
+		}
+	}
+	if !found {
+		return operations_items(state, p)
+	}
+	if j_pending {
+		items << ctx_sep('ctx_job_cancel', 'Cancel Pending Job #${state.ctx_index}', '', p.red)
+	}
+	if j_src.len > 0 {
+		items << ctx_item('ctx_job_browse', 'Browse Source in Browser', '', p.yellow)
+		items << ctx_item('ctx_job_reveal', 'Reveal Source in Explorer', '', p.ink_muted)
+		items << ctx_item('ctx_job_copy_src', 'Copy Source Path', '', p.ink)
+	}
+	if j_dst.len > 0 {
+		items << ctx_sep('ctx_job_reveal_dst', 'Reveal Destination in Explorer', '', p.ink_muted)
+		items << ctx_item('ctx_job_copy_dst', 'Copy Destination Path', '', p.ink)
+	}
+	return items
+}
+
+fn operations_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_ops_run', 'Run Queued Operations', '', p.yellow)
+	items << ctx_sep('ctx_ops_undo', 'Undo Last Operation', 'Ctrl+Z', p.cyan)
+	items << ctx_item('ctx_ops_redo', 'Redo Last Operation', 'Ctrl+Y', p.magenta)
+	items << ctx_sep('ctx_ops_trash', if state.use_trash { 'Delete Mode: Trash (Switch to Perm)' } else { 'Delete Mode: Perm (Switch to Trash)' }, '', p.red)
+	items << ctx_item('ctx_ops_bench', 'Run 10K Virtualization Benchmark', '', p.green)
+	items << ctx_sep('ctx_ops_copy_audit', 'Copy Audit Log to Clipboard', '', p.ink_muted)
+	return items
+}
+
+fn plugin_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	mut pl := domain.PluginManifest{}
+	mut found := false
+	for entry in state.plugins {
+		if entry.id == state.ctx_id {
+			pl = entry
+			found = true
+			break
+		}
+	}
+	if !found {
+		return []CtxItem{}
+	}
+	if pl.builtin {
+		items << ctx_item('ctx_pl_copy_id', 'Copy Capability ID', '', p.cyan)
+		items << ctx_item('ctx_pl_copy_desc', 'Copy Capability Description', '', p.ink_muted)
+		items << ctx_sep('ctx_pl_reload', 'Refresh System Capabilities', '', p.yellow)
+		return items
+	}
+	if pl.available {
+		items << ctx_item('ctx_pl_toggle', if pl.enabled { 'Disable Plugin' } else { 'Enable Plugin' }, '', if pl.enabled { p.red } else { p.green })
+		if pl.enabled && 'report_export' in pl.capabilities {
+			items << ctx_item('ctx_pl_run', 'Run Plugin (Disk Report)', '', p.yellow)
+		}
+	} else {
+		items << ctx_item('ctx_pl_copy_desc', 'Copy Missing Entrypoint: ${pl.entrypoint}', '', p.amber)
+	}
+	items << ctx_sep('ctx_pl_copy_id', 'Copy Plugin ID', '', p.cyan)
+	items << ctx_item('ctx_pl_copy_entry', 'Copy Entrypoint Path', '', p.ink_muted)
+	items << ctx_sep('ctx_pl_open_dir', 'Reveal Manifests Folder', '', p.ink_muted)
+	items << ctx_item('ctx_pl_reload', 'Reload Plugin Manifests', '', p.yellow)
+	return items
+}
+
+fn plugins_items(_state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_pl_open_dir', 'Reveal Manifests Folder', '', p.cyan)
+	items << ctx_sep('ctx_pl_reload', 'Reload Plugins & Capabilities', '', p.yellow)
+	items << ctx_item('ctx_about', 'About ATLAS', '', p.ink_muted)
+	return items
+}
+
+fn build_ctx_items(state &app.AppState, p Palette) []CtxItem {
+	return match state.ctx_kind {
+		.item, .dock_tile, .spatial_tile, .graph_node { item_items(state, p) }
+		.folder_blank { folder_items(state, p) }
+		.tabbar_blank { tabbar_items(state, p) }
+		.tab { tab_items(state, state.ctx_index, p) }
+		.dock_blank { dock_items(state, p) }
+		.sidebar_bm { sidebar_bm_items(state, p) }
+		.sidebar_vol { sidebar_vol_items(state, p) }
+		.sidebar_qa { sidebar_qa_items(state, p) }
+		.sidebar_tag { sidebar_tag_items(state, p) }
+		.sidebar_blank { folder_items(state, p) }
+		.topbar { topbar_items(state, p) }
+		.inspector {
+			if state.ctx_id == 'tabs' {
+				inspector_tabs_items(state, p)
+			} else if state.ctx_id == 'info' {
+				inspector_info_items(p)
+			} else {
+				item_items(state, p)
+			}
+		}
+		.spatial_blank { spatial_items(state, p) }
+		.graph_blank { graph_items(state, p) }
+		.search_hit { search_hit_items(state, p) }
+		.search_blank { search_items(state, p) }
+		.saved_query { saved_query_items(state, p) }
+		.ops_job { operations_job_items(state, p) }
+		.ops_blank { operations_items(state, p) }
+		.plugins_card { plugin_items(state, p) }
+		.plugins_blank { plugins_items(state, p) }
+		else { []CtxItem{} }
+	}
+}
+
+// build_context_menu renders ATLAS's area-aware floating right-click menu
 // clamped cleanly inside the window bounds.
 pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Element {
-	sel := state.active_pane_ref().selected_entry()
-	multi_n := state.selected_count()
-	is_arc := if e := sel { e.kind == .archive } else { false }
-	is_dir := if e := sel { e.kind == .dir } else { false }
-	has_sel := sel != none
-
-	term_lbl := if state.terminal_label.len > 0 { state.terminal_label } else { 'Terminal' }
-	mut items := []CtxItem{}
-	if has_sel {
-		items << CtxItem{ id: 'ctx_open', label: if is_arc { 'Browse Archive Inside' } else { 'Open / Preview' }, shortcut: 'Enter', color: p.yellow }
-		items << CtxItem{ id: 'ctx_open_default', label: 'Open in Default App', shortcut: '', color: p.ink }
-		items << CtxItem{ id: 'ctx_open_with', label: 'Open With...', shortcut: '', color: p.ink }
-		items << CtxItem{ id: 'ctx_open_vscode', label: 'Open in VS Code', shortcut: '', color: p.cyan }
-		items << CtxItem{ id: 'ctx_reveal', label: 'Reveal in Explorer', shortcut: '', color: p.ink_muted }
-		if is_dir {
-			items << CtxItem{ id: 'ctx_term_sel', label: 'Open ${term_lbl} in Folder', shortcut: '', color: p.cyan }
-		}
-		items << CtxItem{ id: 'ctx_term', label: 'Open ${term_lbl} Here', shortcut: '', color: p.cyan, sep: true }
-
-		lbl_suffix := if multi_n > 1 { ' (${multi_n})' } else { '' }
-		items << CtxItem{ id: 'ctx_copy_other', label: 'Copy to Other Pane${lbl_suffix}', shortcut: 'F5', color: p.yellow }
-		items << CtxItem{ id: 'ctx_move_other', label: 'Move to Other Pane${lbl_suffix}', shortcut: 'F6', color: p.magenta }
-		items << CtxItem{ id: 'ctx_duplicate', label: 'Duplicate Here', shortcut: '', color: p.ink }
-		items << CtxItem{ id: 'ctx_zip', label: 'Compress to .zip${lbl_suffix}', shortcut: '', color: p.amber }
-		if is_arc {
-			items << CtxItem{ id: 'ctx_extract_here', label: 'Extract Here', shortcut: '', color: p.green }
-			items << CtxItem{ id: 'ctx_extract_other', label: 'Extract to Other Pane', shortcut: '', color: p.green }
-		}
-		items << CtxItem{ id: 'ctx_rename', label: 'Rename', shortcut: 'F2', color: p.cyan, sep: true }
-		items << CtxItem{ id: 'ctx_batch_rename', label: 'Batch Rename Pattern...', shortcut: '', color: p.cyan }
-		items << CtxItem{ id: 'ctx_copy_path', label: 'Copy Full Path', shortcut: '', color: p.ink_muted }
-		items << CtxItem{ id: 'ctx_copy_name', label: 'Copy Name', shortcut: '', color: p.ink_muted }
-		items << CtxItem{ id: 'ctx_add_tag', label: 'Add Tag...', shortcut: '', color: p.magenta }
-		items << CtxItem{ id: 'ctx_hash', label: 'Compute SHA-256', shortcut: '', color: p.green }
-		items << CtxItem{ id: 'ctx_pin', label: 'Pin Folder to Workspaces', shortcut: '', color: p.yellow, sep: true }
-		items << CtxItem{ id: 'ctx_delete', label: 'Delete${lbl_suffix} (${if state.use_trash { 'Trash' } else { 'Perm' }})', shortcut: 'F8', color: p.red }
-	} else {
-		items << CtxItem{ id: 'ctx_mkdir', label: 'New Folder', shortcut: 'F7', color: p.green }
-		items << CtxItem{ id: 'ctx_newfile', label: 'New Empty File', shortcut: '', color: p.cyan }
-		items << CtxItem{ id: 'ctx_term', label: 'Open ${term_lbl} Here', shortcut: '', color: p.cyan, sep: true }
-		items << CtxItem{ id: 'ctx_select_all', label: 'Select All', shortcut: 'Ctrl+A', color: p.yellow }
-		items << CtxItem{ id: 'ctx_refresh', label: 'Refresh Pane', shortcut: 'Ctrl+R', color: p.ink }
-		items << CtxItem{ id: 'ctx_reveal_dir', label: 'Reveal Folder in Explorer', shortcut: '', color: p.ink_muted }
+	items := build_ctx_items(state, p)
+	if items.len == 0 {
+		return ui.view('ctx_layer', ui.rect(0, 0, w, h), box_flat_transparent(), [])
 	}
 
-	mw := 268.0
+	mw := 284.0
 	item_h := 22.0
 	sep_h := 6.0
 	mut total_h := 12.0
@@ -77,11 +455,11 @@ pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Eleme
 	mut y := 6.0
 	for i, it in items {
 		kids << ui.button_view(it.id, ui.rect(5, y, mw - 10, item_h - 1), box_flat(p.bg_panel, 3), [
-			ui.label('ctxl_${i}', it.label, ui.rect(8, 3, mw - 78, 15), ui.TextStyle{
+			ui.label('ctxl_${i}', it.label, ui.rect(8, 3, mw - 84, 15), ui.TextStyle{
 				color: it.color
 				size:  10
 			}),
-			ui.label('ctxs_${i}', it.shortcut, ui.rect(mw - 68, 4, 52, 14), ui.TextStyle{
+			ui.label('ctxs_${i}', it.shortcut, ui.rect(mw - 74, 4, 58, 14), ui.TextStyle{
 				color:       p.ink_dim
 				size:        8
 				font_family: mono_font

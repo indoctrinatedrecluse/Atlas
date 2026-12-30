@@ -516,22 +516,26 @@ pub fn build_search_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Elem
 		y += 30.0
 	}
 
-	max_rows := math.min(state.search_results.len, math.max(1, int((bounds.height - y - 12.0) / 32.0)))
-	for i := 0; i < max_rows; i++ {
-		e := state.search_results[i]
-		kids << ui.button_view('search_hit_${i}', ui.rect(14, y, bounds.width - 28, 28), box_bordered(p.bg_surface, p.border_soft, 4, 1), [
-			entry_icon('search_hi_${i}', e, ui.rect(8, 7, 14, 14), p.entry_color(e)),
-			ui.label('search_hn_${i}', text_trunc(e.name, 26), ui.rect(28, 5, 200, 18), ui.TextStyle{
+	rows_cap := search_results_page_rows(state, bounds.height)
+	total_pages := math.max(1, (state.search_results.len + rows_cap - 1) / rows_cap)
+	page := math.max(0, math.min(state.search_page, total_pages - 1))
+	offset := page * rows_cap
+	end := math.min(state.search_results.len, offset + rows_cap)
+	for gi := offset; gi < end; gi++ {
+		e := state.search_results[gi]
+		kids << ui.button_view('search_hit_${gi}', ui.rect(14, y, bounds.width - 28, 28), box_bordered(p.bg_surface, p.border_soft, 4, 1), [
+			entry_icon('search_hi_${gi}', e, ui.rect(8, 7, 14, 14), p.entry_color(e)),
+			ui.label('search_hn_${gi}', text_trunc(e.name, 26), ui.rect(28, 5, 200, 18), ui.TextStyle{
 				color: p.entry_color(e)
 				size:  11
 				bold:  true
 			}),
-			ui.label('search_hp_${i}', text_trunc(e.path, 58), ui.rect(236, 6, math.max(60.0, bounds.width - 370), 16), ui.TextStyle{
+			ui.label('search_hp_${gi}', text_trunc(e.path, 58), ui.rect(236, 6, math.max(60.0, bounds.width - 370), 16), ui.TextStyle{
 				color:       p.ink_muted
 				size:        9
 				font_family: mono_font
 			}),
-			ui.label('search_hs_${i}', domain.format_bytes(e.size), ui.rect(bounds.width - 122, 6, 84, 16), ui.TextStyle{
+			ui.label('search_hs_${gi}', domain.format_bytes(e.size), ui.rect(bounds.width - 122, 6, 84, 16), ui.TextStyle{
 				color:       p.ink_dim
 				size:        10
 				font_family: mono_font
@@ -541,7 +545,48 @@ pub fn build_search_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Elem
 		y += 32.0
 	}
 
+	pager_y := bounds.height - 32.0
+	if state.search_results.len == 0 {
+		kids << ui.label('sr_empty', 'No matches yet — type a query and press SEARCH, or INDEX NOW to build the SQLite FTS5 index.', ui.rect(14, pager_y + 4, bounds.width - 28, 18), ui.TextStyle{
+			color: p.ink_dim
+			size:  10
+			align: .center
+		})
+	} else {
+		can_prev := page > 0
+		can_next := page + 1 < total_pages
+		kids << ui.button('sr_prev', '< PREV', ui.rect(14, pager_y, 74, 22), box_bordered(if can_prev { p.bg_panel_alt } else { p.bg_surface }, if can_prev { p.cyan } else { p.border_soft }, 4, 1), ui.TextStyle{
+			color:       if can_prev { p.cyan } else { p.ink_dim }
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		})
+		kids << ui.label('sr_page', 'PAGE ${page + 1} / ${total_pages}  ·  ${offset + 1}-${end} OF ${state.search_results.len}  ·  PGUP/PGDN', ui.rect(94, pager_y + 3, math.max(80.0, bounds.width - 200), 16), ui.TextStyle{
+			color:       p.ink_muted
+			size:        8
+			font_family: mono_font
+			align:       .center
+		})
+		kids << ui.button('sr_next', 'NEXT >', ui.rect(bounds.width - 88, pager_y, 74, 22), box_bordered(if can_next { p.bg_panel_alt } else { p.bg_surface }, if can_next { p.cyan } else { p.border_soft }, 4, 1), ui.TextStyle{
+			color:       if can_next { p.cyan } else { p.ink_dim }
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		})
+	}
+
 	return cyber_panel('search_mode', bounds, p.border, p.cyan, 0.84, p, kids)
+}
+
+// search_results_page_rows returns how many 32px result rows fit on the current search page.
+pub fn search_results_page_rows(state &app.AppState, bounds_h f64) int {
+	mut y := 106.0 + 30.0
+	if state.saved_searches.len > 0 {
+		y += 30.0
+	}
+	return math.max(1, int((bounds_h - y - 44.0) / 32.0))
 }
 
 // build_operations_mode renders the cyberpunk Operations Centre & visual Undo/Redo Timeline (§2.1, §7.2).
@@ -853,31 +898,78 @@ pub fn build_plugins_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 
 	mut y := 68.0
 	for i, pl in state.plugins {
-		accent := if pl.enabled { p.green } else { p.border }
-		kids << ui.view('pl_card_${i}', ui.rect(14, y, bounds.width - 28, 74), box_glow(p.bg_surface, accent, 5, 1, accent, 0.14, p.effects && pl.enabled), [
+		accent := if pl.builtin {
+			if pl.enabled { p.green } else { p.border }
+		} else if !pl.available {
+			p.amber
+		} else if pl.enabled {
+			p.green
+		} else {
+			p.border
+		}
+		ver_tag := if pl.version.len > 0 && pl.version[0] >= 48 && pl.version[0] <= 57 {
+			'v${pl.version}'
+		} else {
+			pl.version
+		}
+		text_w := if pl.builtin { math.max(160.0, bounds.width - 190) } else { math.max(140.0, bounds.width - 250) }
+		desc := if !pl.builtin && !pl.available {
+			'${pl.description}  ·  Entrypoint missing: ${pl.entrypoint}'
+		} else {
+			pl.description
+		}
+		meta := if pl.builtin {
+			'Runtime: ${pl.runtime}  ·  Perms: ${pl.permissions.join(', ')}'
+		} else {
+			'Runtime: ${pl.runtime}  ·  Entry: ${text_trunc(pl.entrypoint, 24)}  ·  Perms: ${pl.permissions.join(', ')}'
+		}
+		mut card_kids := [
 			ui.view('pl_bar_${i}', ui.rect(0, 0, 4, 74), box_flat(accent, 2), []ui.Element{}),
-			ui.label('pl_name_${i}', '${pl.name}  v${pl.version}', ui.rect(14, 8, math.max(160.0, bounds.width - 180), 20), ui.TextStyle{
+			ui.label('pl_name_${i}', '${pl.name}  ${ver_tag}', ui.rect(14, 8, text_w, 20), ui.TextStyle{
 				color: if pl.enabled { p.ink } else { p.ink_muted }
 				size:  13
 				bold:  true
 			}),
-			ui.label('pl_desc_${i}', pl.description, ui.rect(14, 30, math.max(160.0, bounds.width - 180), 16), ui.TextStyle{
-				color: p.ink_muted
+			ui.label('pl_desc_${i}', desc, ui.rect(14, 30, text_w, 16), ui.TextStyle{
+				color: if !pl.builtin && !pl.available { p.amber } else { p.ink_muted }
 				size:  10
 			}),
-			ui.label('pl_meta_${i}', 'Runtime: ${pl.runtime}  ·  Perms: ${pl.permissions.join(', ')}', ui.rect(14, 50, math.max(160.0, bounds.width - 180), 16), ui.TextStyle{
+			ui.label('pl_meta_${i}', meta, ui.rect(14, 50, text_w, 16), ui.TextStyle{
 				color:       p.cyan
 				size:        9
 				font_family: mono_font
 			}),
-			ui.button('plugin_toggle_${pl.id}', if pl.enabled { 'ENABLED' } else { 'DISABLED' }, ui.rect(bounds.width - 134, 23, 96, 28), box_bordered(if pl.enabled { 0x0c2c22 } else { p.bg_panel_alt }, if pl.enabled { p.green } else { p.border }, 4, 1), ui.TextStyle{
-				color:       if pl.enabled { p.green } else { p.ink_muted }
-				size:        10
+		]
+		if pl.builtin {
+			card_kids << ui.button('plugin_toggle_${pl.id}', if pl.enabled { 'ACTIVE' } else { 'NOT DETECTED' }, ui.rect(bounds.width - 158, 23, 120, 28), box_bordered(if pl.enabled { 0x0c2c22 } else { p.bg_panel_alt }, if pl.enabled { p.green } else { p.border }, 4, 1), ui.TextStyle{
+				color:       if pl.enabled { p.green } else { p.ink_dim }
+				size:        9
 				font_family: mono_font
 				bold:        true
 				align:       .center
-			}),
-		])
+			})
+		} else {
+			if pl.available && pl.enabled && 'report_export' in pl.capabilities {
+				card_kids << ui.button('plugin_run_${pl.id}', 'RUN', ui.rect(bounds.width - 204, 23, 62, 28), box_glow(p.cyan, p.cyan, 4, 1, p.cyan, 0.25, p.effects), ui.TextStyle{
+					color:       p.on_accent
+					size:        9
+					font_family: mono_font
+					bold:        true
+					align:       .center
+				})
+			}
+			toggle_lbl := if !pl.available { 'UNAVAILABLE' } else if pl.enabled { 'ENABLED' } else { 'DISABLED' }
+			toggle_col := if !pl.available { p.amber } else if pl.enabled { p.green } else { p.border }
+			toggle_txt := if !pl.available { p.amber } else if pl.enabled { p.green } else { p.ink_muted }
+			card_kids << ui.button('plugin_toggle_${pl.id}', toggle_lbl, ui.rect(bounds.width - 134, 23, 96, 28), box_bordered(if pl.enabled && pl.available { 0x0c2c22 } else { p.bg_panel_alt }, toggle_col, 4, 1), ui.TextStyle{
+				color:       toggle_txt
+				size:        9
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+		}
+		kids << ui.view('pl_card_${i}', ui.rect(14, y, bounds.width - 28, 74), box_glow(p.bg_surface, accent, 5, 1, accent, 0.14, p.effects && pl.enabled), card_kids)
 		y += 82.0
 	}
 
