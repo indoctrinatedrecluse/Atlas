@@ -418,6 +418,10 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 		return
 	}
 	s.active_tag = ''
+	s.clear_selection()
+	s.preview_cache_key = ''
+	s.graph_cache_path = ''
+	s.spatial_page = 0
 	if use_demo {
 		mem := fs.new_demo_memory_fs()
 		s.provider = mem
@@ -703,6 +707,8 @@ pub fn (mut s AppState) refresh_graph_edges() {
 }
 
 pub fn (mut s AppState) reload_both() {
+	s.graph_cache_path = ''
+	s.preview_cache_key = ''
 	lp := s.left.path
 	rp := s.right.path
 	s.navigate(.left, lp, false)

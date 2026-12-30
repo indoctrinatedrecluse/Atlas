@@ -1,9 +1,7 @@
 module fs
 
-import os
-
 // DirWatcher performs lightweight reconciliation snapshots for visible directories
-// (complementing native watchers, which can coalesce or drop events — §4).
+// using single-pass Win32 FindFirstFileExW (zero per-file stat syscalls on ticks!).
 pub struct DirWatcher {
 mut:
 	snapshots map[string]string
@@ -16,18 +14,14 @@ pub fn new_watcher() DirWatcher {
 }
 
 fn dir_fingerprint(path string) string {
-	if !os.is_dir(path) {
-		return ''
-	}
-	names := os.ls(path) or { return '' }
-	mut sorted := names.clone()
-	sorted.sort()
-	// Fast O(N) metadata fingerprint: count + sorted names + mtimes (capped for huge dirs).
-	limit := if sorted.len < 200 { sorted.len } else { 200 }
-	mut total := '${sorted.len}|'
-	for i := 0; i < limit; i++ {
-		full := os.join_path(path, sorted[i])
-		total += '${sorted[i]}:${os.file_last_mod_unix(full)};'
+	items, has_more := walk_dir_limited(path, 200) or { return '' }
+	mut sorted := items.clone()
+	sorted.sort_with_compare(fn (a &FastDirItem, b &FastDirItem) int {
+		return if a.name < b.name { -1 } else if a.name > b.name { 1 } else { 0 }
+	})
+	mut total := '${sorted.len}|${if has_more { '+' } else { '=' }}|'
+	for it in sorted {
+		total += '${it.name}:${it.size}:${it.modified};'
 	}
 	return total
 }

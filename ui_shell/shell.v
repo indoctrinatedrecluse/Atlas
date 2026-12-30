@@ -1168,11 +1168,12 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 			state.show_hidden = !state.show_hidden
 			state.apply_filter(.left)
 			state.apply_filter(.right)
+			state.persist_config()
 			state.status = if state.show_hidden { 'Showing hidden dotfiles.' } else { 'Hiding dotfiles.' }
 		}
-		'cmd_toggle_dock' { state.show_bottom_dock = !state.show_bottom_dock }
-		'cmd_toggle_effects' { state.reduced_effects = !state.reduced_effects }
-		'cmd_toggle_contrast' { state.high_contrast = !state.high_contrast }
+		'cmd_toggle_dock' { state.show_bottom_dock = !state.show_bottom_dock; state.persist_config() }
+		'cmd_toggle_effects' { state.reduced_effects = !state.reduced_effects; state.persist_config() }
+		'cmd_toggle_contrast' { state.high_contrast = !state.high_contrast; state.persist_config() }
 		'cmd_hash' { state.compute_selected_hash(); state.inspector_tab = .inspector }
 		'cmd_index_now' { state.rebuild_index(); state.mode = .search }
 		'cmd_find_dups' { state.scan_duplicates() }
@@ -1530,6 +1531,7 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 				state.show_hidden = !state.show_hidden
 				state.apply_filter(.left)
 				state.apply_filter(.right)
+				state.persist_config()
 				ui.refresh()
 				return
 			}

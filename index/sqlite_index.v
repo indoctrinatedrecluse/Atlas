@@ -138,12 +138,14 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 	mut rows := []sqlite.Row{}
 	if idx.has_fts5 {
 		fts_q := sanitize_fts_query(q)
-		rows = idx.db.exec_param('SELECT e.path, e.provider_id, e.name, e.kind, e.size, e.modified, e.extension, e.tags
-			FROM entries_fts f
-			JOIN entries e ON e.path = f.path
-			WHERE entries_fts MATCH ?
-			LIMIT 80;', fts_q) or {
-			[]sqlite.Row{}
+		if fts_q.len > 0 {
+			rows = idx.db.exec_param('SELECT e.path, e.provider_id, e.name, e.kind, e.size, e.modified, e.extension, e.tags
+				FROM entries_fts f
+				JOIN entries e ON e.path = f.path
+				WHERE entries_fts MATCH ?
+				LIMIT 250;', fts_q) or {
+				[]sqlite.Row{}
+			}
 		}
 	}
 	if rows.len == 0 {
@@ -151,7 +153,7 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 		rows = idx.db.exec_param_many('SELECT path, provider_id, name, kind, size, modified, extension, tags
 			FROM entries
 			WHERE name LIKE ? OR extension LIKE ? OR tags LIKE ? OR path LIKE ?
-			LIMIT 80;', [like, like, like, like]) or {
+			LIMIT 250;', [like, like, like, like]) or {
 			return []domain.Entry{}
 		}
 	}
@@ -191,19 +193,51 @@ pub fn (idx &SQLiteIndex) search(query domain.Query) []domain.Entry {
 			extension:   ext
 			tags:        tags
 		}
+		if out.len >= 80 {
+			break
+		}
 	}
 	return out
 }
 
-// search_all_facets lists indexed entries matching facet filters even with an empty text query.
+// search_all_facets applies SQL WHERE filters BEFORE LIMIT so facet pills always find
+// matching CODE/DOCS/MEDIA/ARCHIVE/large files even when the index holds thousands of entries.
 pub fn (idx &SQLiteIndex) search_all_facets(query domain.Query) []domain.Entry {
 	if query.text.trim_space().len > 0 {
 		return idx.search(query)
 	}
-	rows := idx.db.exec('SELECT path, provider_id, name, kind, size, modified, extension, tags FROM entries ORDER BY size DESC LIMIT 200;') or {
-		return []domain.Entry{}
+	mut clauses := []string{}
+	mut params := []string{}
+	if query.extensions.len > 0 {
+		mut marks := []string{cap: query.extensions.len}
+		for ext in query.extensions {
+			marks << '?'
+			params << ext
+		}
+		clauses << 'extension IN (${marks.join(', ')})'
 	}
-	mut out := []domain.Entry{}
+	if query.min_size > 0 {
+		clauses << 'size >= ?'
+		params << query.min_size.str()
+	}
+	if query.max_size > 0 {
+		clauses << 'size <= ?'
+		params << query.max_size.str()
+	}
+	if query.dirs_only {
+		clauses << "kind = 'dir'"
+	}
+	if query.files_only {
+		clauses << "kind != 'dir'"
+	}
+	where_sql := if clauses.len > 0 { 'WHERE ' + clauses.join(' AND ') } else { '' }
+	sql := 'SELECT path, provider_id, name, kind, size, modified, extension, tags FROM entries ${where_sql} ORDER BY size DESC LIMIT 80;'
+	rows := if params.len > 0 {
+		idx.db.exec_param_many(sql, params) or { return []domain.Entry{} }
+	} else {
+		idx.db.exec(sql) or { return []domain.Entry{} }
+	}
+	mut out := []domain.Entry{cap: rows.len}
 	for r in rows {
 		kind := match r.vals[3] {
 			'dir' { domain.EntryKind.dir }
@@ -211,33 +245,16 @@ pub fn (idx &SQLiteIndex) search_all_facets(query domain.Query) []domain.Entry {
 			'archive' { domain.EntryKind.archive }
 			else { domain.EntryKind.file }
 		}
-		ext := r.vals[6]
-		sz := r.vals[4].i64()
-		if query.extensions.len > 0 && ext !in query.extensions {
-			continue
-		}
-		if query.min_size > 0 && sz < query.min_size {
-			continue
-		}
-		if query.dirs_only && kind != .dir {
-			continue
-		}
-		if query.files_only && kind == .dir {
-			continue
-		}
 		tags := if r.vals[7].len > 0 { r.vals[7].split(' ') } else { []string{} }
 		out << domain.Entry{
 			path:        r.vals[0]
 			provider_id: r.vals[1]
 			name:        r.vals[2]
 			kind:        kind
-			size:        sz
+			size:        r.vals[4].i64()
 			modified:    r.vals[5].i64()
-			extension:   ext
+			extension:   r.vals[6]
 			tags:        tags
-		}
-		if out.len >= 80 {
-			break
 		}
 	}
 	return out

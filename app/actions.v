@@ -133,14 +133,16 @@ pub fn (mut s AppState) apply_batch_rename(pattern string) {
 	}
 	mut renamed := 0
 	for i, e in items {
-		ext := e.extension
-		stem := if ext.len > 0 && e.name.len > ext.len + 1 { e.name[..e.name.len - ext.len - 1] } else { e.name }
+		dot_idx := e.name.last_index('.') or { -1 }
+		has_ext := e.kind != .dir && dot_idx > 0
+		ext := if has_ext { e.name[dot_idx + 1..] } else { '' }
+		stem := if has_ext { e.name[..dot_idx] } else { e.name }
 		num := '${i + 1:02d}'
 		mut new_stem := pat.replace('{n}', num).replace('{name}', stem)
 		if !pat.contains('{n}') && !pat.contains('{name}') {
 			new_stem = '${pat}_${num}'
 		}
-		new_name := if ext.len > 0 && e.kind != .dir { '${new_stem}.${ext}' } else { new_stem }
+		new_name := if has_ext { '${new_stem}.${ext}' } else { new_stem }
 		dst := domain.normalize_join(domain.parent_path(e.path), new_name)
 		if dst == e.path {
 			continue

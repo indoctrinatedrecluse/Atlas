@@ -18,6 +18,7 @@ struct AtlasShFileOpW {
 }
 
 type FnSHFileOperationW = fn (lpFileOp voidptr) int
+type FnGetLogicalDrives = fn () u32
 
 fn C.GetDiskFreeSpaceExW(lpDirectoryName &u16, lpFreeBytesAvailable &u64, lpTotalNumberOfBytes &u64, lpTotalNumberOfFreeBytes &u64) int
 fn C.LoadLibraryA(name &char) voidptr
@@ -112,13 +113,29 @@ pub fn (l &LocalFS) capabilities() domain.Capabilities {
 pub fn (l &LocalFS) volumes() []domain.Volume {
 	mut out := []domain.Volume{}
 	$if windows {
-		for code := u8(`A`); code <= u8(`Z`); code++ {
-			root := '${rune(code)}:/'
-			if os.exists(root) {
+		mut drive_mask := u32(0)
+		k32 := C.LoadLibraryA(c'kernel32.dll')
+		if k32 != unsafe { nil } {
+			p := C.GetProcAddress(k32, c'GetLogicalDrives')
+			if p != unsafe { nil } {
+				get_drives := unsafe { FnGetLogicalDrives(p) }
+				drive_mask = get_drives()
+			}
+		}
+		for i := 0; i < 26; i++ {
+			if drive_mask != 0 && (drive_mask & (u32(1) << u32(i))) == 0 {
+				continue
+			}
+			ch := rune(u8(`A`) + u8(i))
+			root := '${ch}:/'
+			if drive_mask != 0 || os.exists(root) {
 				total, free := win_drive_space(root)
+				if total == 0 && free == 0 && !os.exists(root) {
+					continue
+				}
 				out << domain.Volume{
-					id:          'vol_${rune(code)}'
-					label:       'Local Disk (${rune(code)}:)'
+					id:          'vol_${ch}'
+					label:       'Local Disk (${ch}:)'
 					mount_path:  root
 					total_bytes: total
 					free_bytes:  free
@@ -353,6 +370,24 @@ pub fn copy_file_streaming(src string, dst string, on_progress fn (i64, i64)) ! 
 		os.rm(tmp_path) or {}
 		return err
 	}
+}
+
+pub fn file_partial_sha256(path string, max_bytes int) !string {
+	mut f := os.open(path)!
+	defer { f.close() }
+	limit := if max_bytes > 0 { max_bytes } else { 65536 }
+	mut h := sha256.new()
+	mut buf := []u8{len: limit}
+	n := f.read(mut buf) or {
+		if err is os.Eof {
+			return h.sum([]).hex()
+		}
+		return err
+	}
+	if n > 0 {
+		h.write(unsafe { buf[..n] })!
+	}
+	return h.sum([]).hex()
 }
 
 pub fn file_sha256(path string) !string {

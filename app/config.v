@@ -56,7 +56,7 @@ pub fn load_config(path string) PersistedConfig {
 			}
 			'dock_h' {
 				v := raw_val.f64()
-				if v >= 120 && v <= 320 { cfg.dock_h = v }
+				if v >= 116 && v <= 320 { cfg.dock_h = v }
 			}
 			'pane_split' {
 				v := raw_val.f64()
@@ -90,5 +90,10 @@ pane_split = ${cfg.pane_split:.3f}
 [safety]
 use_trash = ${cfg.use_trash}
 '
-	os.write_file(path, content)!
+	tmp_path := '${path}.tmp'
+	os.write_file(tmp_path, content)!
+	os.mv(tmp_path, path) or {
+		os.rm(tmp_path) or {}
+		return err
+	}
 }

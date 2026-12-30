@@ -143,7 +143,7 @@ pub fn (mut e OperationEngine) undo_last(mut provider domain.FileSystemProvider)
 	e.dirty_ui = true
 	e.log_locked('UNDO ${rec.kind.label()} ${rec.label}')
 	e.mu.unlock()
-	e.push_activity('Undid', rec.dst_path.all_after_last('/'), rec.label, rec.kind)
+	e.push_activity('Undid', if rec.dst_path.len > 0 { rec.dst_path.all_after_last('/') } else { rec.src_path.all_after_last('/') }, rec.label, rec.kind)
 	return 'Undid: ${rec.label}'
 }
 
@@ -199,7 +199,7 @@ pub fn (mut e OperationEngine) redo_last(mut provider domain.FileSystemProvider)
 	e.dirty_ui = true
 	e.log_locked('REDO ${rec.kind.label()} ${rec.label}')
 	e.mu.unlock()
-	e.push_activity('Redid', rec.dst_path.all_after_last('/'), rec.label, rec.kind)
+	e.push_activity('Redid', if rec.dst_path.len > 0 { rec.dst_path.all_after_last('/') } else { rec.src_path.all_after_last('/') }, rec.label, rec.kind)
 	return 'Redid: ${rec.label}'
 }
 

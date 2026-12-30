@@ -22,11 +22,7 @@ pub fn list_archive_dir(archive_path string, inner_prefix string, max_entries in
 	proc.set_args(['-tf', archive_path])
 	proc.set_redirect_stdio()
 	proc.run()
-	mut raw := ''
-	for proc.is_alive() {
-		raw += proc.stdout_slurp()
-	}
-	raw += proc.stdout_slurp()
+	raw := proc.stdout_slurp()
 	err_txt := proc.stderr_slurp()
 	proc.wait()
 	proc.close()
