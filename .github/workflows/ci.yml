@@ -37,9 +37,9 @@ jobs:
       - name: Compile custom renderer (with resource icon)
         shell: pwsh
         run: |
-          rc.exe /nologo /fo assets\atlas.res assets\atlas.rc
-          v -cc msvc -d ui_custom_rendering -cflags "assets\atlas.res" -o atlas.exe .
+          rc.exe /nologo /fo "$env:GITHUB_WORKSPACE\assets\atlas.res" "$env:GITHUB_WORKSPACE\assets\atlas.rc"
+          v -cc msvc -d ui_custom_rendering -cflags "$env:GITHUB_WORKSPACE\assets\atlas.res" -o atlas.exe .
 
       - name: Compile native Windows renderer
         shell: pwsh
-        run: v -cc msvc -cflags "assets\atlas.res" -o atlas_native.exe .
+        run: v -cc msvc -cflags "$env:GITHUB_WORKSPACE\assets\atlas.res" -o atlas_native.exe .
