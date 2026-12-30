@@ -391,40 +391,47 @@ pub fn build_search_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Elem
 			font_family: mono_font
 			bold:        true
 		}),
-		ui.text_field_with_change_and_submit('global_search_input', 'global_search_submit', 'Search filename, extension or tag (e.g. wall, png, atlas)...', state.search_query, ui.rect(14, 44, math.max(150.0, bounds.width - 398), 32), box_bordered(p.bg_root, p.cyan, 4, 1), ui.TextStyle{
+		ui.text_field_with_change_and_submit('global_search_input', 'global_search_submit', 'Search filename, extension or tag (e.g. wall, png, atlas)...', state.search_query, ui.rect(14, 44, math.max(150.0, bounds.width - 470), 32), box_bordered(p.bg_root, p.cyan, 4, 1), ui.TextStyle{
 			color:       p.ink
 			size:        12
 			font_family: mono_font
 		}, 0),
-		ui.button('global_search_go', 'SEARCH', ui.rect(bounds.width - 376, 44, 78, 32), box_glow(p.cyan, p.cyan, 4, 1, p.cyan, 0.28, p.effects), ui.TextStyle{
+		ui.button('global_search_go', 'SEARCH', ui.rect(bounds.width - 448, 44, 72, 32), box_glow(p.cyan, p.cyan, 4, 1, p.cyan, 0.28, p.effects), ui.TextStyle{
 			color:       p.on_accent
 			size:        9
 			font_family: mono_font
 			bold:        true
 			align:       .center
 		}),
-		ui.button('search_save', 'SAVE', ui.rect(bounds.width - 292, 44, 60, 32), box_bordered(p.bg_panel_alt, p.magenta, 4, 1), ui.TextStyle{
+		ui.button('search_everything', if state.everything.available { 'EVR' } else { 'EVR-' }, ui.rect(bounds.width - 370, 44, 52, 32), box_bordered(p.bg_panel_alt, if state.everything.available { p.green } else { p.border_soft }, 4, 1), ui.TextStyle{
+			color:       if state.everything.available { p.green } else { p.ink_dim }
+			size:        9
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		}),
+		ui.button('search_save', 'SAVE', ui.rect(bounds.width - 312, 44, 58, 32), box_bordered(p.bg_panel_alt, p.magenta, 4, 1), ui.TextStyle{
 			color:       p.magenta
 			size:        9
 			font_family: mono_font
 			bold:        true
 			align:       .center
 		}),
-		ui.button('search_find_dups', 'FIND DUPS', ui.rect(bounds.width - 226, 44, 96, 32), box_bordered(p.bg_panel_alt, p.amber, 4, 1), ui.TextStyle{
+		ui.button('search_find_dups', 'FIND DUPS', ui.rect(bounds.width - 248, 44, 96, 32), box_bordered(p.bg_panel_alt, p.amber, 4, 1), ui.TextStyle{
 			color:       p.amber
 			size:        9
 			font_family: mono_font
 			bold:        true
 			align:       .center
 		}),
-		ui.button('search_index_now', 'INDEX NOW', ui.rect(bounds.width - 124, 44, 110, 32), box_bordered(p.bg_panel_alt, p.yellow, 4, 1), ui.TextStyle{
+		ui.button('search_index_now', 'INDEX NOW', ui.rect(bounds.width - 146, 44, 132, 32), box_bordered(p.bg_panel_alt, p.yellow, 4, 1), ui.TextStyle{
 			color:       p.yellow
 			size:        9
 			font_family: mono_font
 			bold:        true
 			align:       .center
 		}),
-		ui.label('sr_meta', '${state.search_results.len} match(es)  ·  SQLite ${if state.idx.has_fts5 { 'FTS5' } else { 'SQL' }}: ${state.indexed_count} indexed${if state.dup_summary.len > 0 { '  ·  ${state.dup_summary}' } else { '' }}', ui.rect(14, 84, bounds.width - 28, 18), ui.TextStyle{
+		ui.label('sr_meta', '${state.search_results.len} match(es)  ·  SQLite ${if state.idx.has_fts5 { 'FTS5' } else { 'SQL' }}: ${state.indexed_count} indexed  ·  EVR: ${if state.everything.available { 'READY' } else { 'OFF' }}${if state.dup_summary.len > 0 { '  ·  ${state.dup_summary}' } else { '' }}', ui.rect(14, 84, bounds.width - 28, 18), ui.TextStyle{
 			color:       p.ink_dim
 			size:        9
 			font_family: mono_font

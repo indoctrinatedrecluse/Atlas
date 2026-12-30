@@ -1071,6 +1071,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'ops_toggle_trash' { state.toggle_recycle_bin(); state.persist_config() }
 		'ops_bench_10k' { state.run_bench_10k() }
 		'search_index_now' { state.rebuild_index() }
+		'search_everything' { state.run_everything_search(ui.text('global_search_input')) }
 		'search_save' { state.save_current_search() }
 		'search_find_dups' { state.scan_duplicates() }
 		'act_term' { state.launch_terminal() }

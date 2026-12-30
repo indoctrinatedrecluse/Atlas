@@ -68,6 +68,13 @@ fn wide_buf_to_string(buf [260]u16) string {
 // walk_dir_fast enumerates a directory in ONE kernel pass using Win32 FindFirstFileExW
 // (FindExInfoBasic + FIND_FIRST_EX_LARGE_FETCH), avoiding 5+ extra stat syscalls per file.
 pub fn walk_dir_fast(dir string) ![]FastDirItem {
+	items, _ := walk_dir_limited(dir, 0)!
+	return items
+}
+
+// walk_dir_limited returns up to `max_items` entries (0 = unlimited) plus whether more exist.
+// Enables instant first-paint streaming for giant 50K+ file folders!
+pub fn walk_dir_limited(dir string, max_items int) !([]FastDirItem, bool) {
 	$if windows {
 		k32 := C.LoadLibraryA(c'kernel32.dll')
 		if k32 == unsafe { nil } {
@@ -96,20 +103,25 @@ pub fn walk_dir_fast(dir string) ![]FastDirItem {
 		handle := find_first(wpat, find_ex_info_basic, voidptr(&fd), find_ex_search_name_match,
 			unsafe { nil }, find_first_ex_large_fetch)
 		if handle == invalid_handle_val || handle == unsafe { nil } {
-			// Fallback check for empty/inaccessible dir
 			if !os.is_dir(dir) {
 				return error('not a directory: ${dir}')
 			}
-			return []FastDirItem{}
+			return []FastDirItem{}, false
 		}
 		defer {
 			find_close(handle)
 		}
 
-		mut out := []FastDirItem{cap: 64}
+		cap_n := if max_items > 0 { max_items } else { 64 }
+		mut out := []FastDirItem{cap: cap_n}
+		mut has_more := false
 		for {
 			name := wide_buf_to_string(fd.file_name)
 			if name.len > 0 && name != '.' && name != '..' {
+				if max_items > 0 && out.len >= max_items {
+					has_more = true
+					break
+				}
 				is_link := (fd.file_attributes & file_attr_reparse_point) != 0
 				is_dir := !is_link && (fd.file_attributes & file_attr_directory) != 0
 				sz := if is_dir {
@@ -131,11 +143,18 @@ pub fn walk_dir_fast(dir string) ![]FastDirItem {
 				break
 			}
 		}
-		return out
+		return out, has_more
 	} $else {
 		names := os.ls(dir)!
-		mut out := []FastDirItem{cap: names.len}
-		for name in names {
+		mut has_more := false
+		mut lim := names.len
+		if max_items > 0 && names.len > max_items {
+			lim = max_items
+			has_more = true
+		}
+		mut out := []FastDirItem{cap: lim}
+		for i := 0; i < lim; i++ {
+			name := names[i]
 			full := os.join_path(dir, name)
 			is_link := os.is_link(full)
 			is_dir := !is_link && os.is_dir(full)
@@ -149,6 +168,6 @@ pub fn walk_dir_fast(dir string) ![]FastDirItem {
 				created:  os.file_last_mod_unix(full)
 			}
 		}
-		return out
+		return out, has_more
 	}
 }

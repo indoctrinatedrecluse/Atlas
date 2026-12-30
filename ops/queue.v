@@ -3,6 +3,7 @@ module ops
 import sync
 import time
 import domain
+import fs
 
 pub enum JobKind {
 	copy
@@ -235,10 +236,29 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 				job = complete_job(job, msg)
 				e.push_activity('Copied', target.all_after_last('/'), '${copied} files', .copy)
 			} else {
-				provider.copy_file(job.src_path, target) or {
-					job = fail_job(job, err.msg())
-					e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
-					return job
+				if mut provider is fs.LocalFS {
+					mut eng_ref := e
+					job_idx := idx
+					fs.copy_file_streaming(job.src_path, target, fn [mut eng_ref, job_idx] (done i64, total i64) {
+						if total > 0 {
+							pct := f64(done) / f64(total)
+							eng_ref.mu.lock()
+							if job_idx >= 0 && job_idx < eng_ref.jobs.len {
+								eng_ref.jobs[job_idx].progress = pct * 0.90
+							}
+							eng_ref.mu.unlock()
+						}
+					}) or {
+						job = fail_job(job, err.msg())
+						e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
+						return job
+					}
+				} else {
+					provider.copy_file(job.src_path, target) or {
+						job = fail_job(job, err.msg())
+						e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
+						return job
+					}
 				}
 				job.dst_path = target
 				job = complete_job(job, 'Copied & SHA-256 verified')

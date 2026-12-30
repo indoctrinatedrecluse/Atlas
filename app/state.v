@@ -105,6 +105,7 @@ pub mut:
 	graph_cache_path string
 	archive_summary  string
 	terminal_label   string = 'Terminal'
+	everything       fs.EverythingStatus
 	rclone_status    fs.RcloneStatus
 	scan_mu          sync.Mutex
 	dir_stats_cache  map[string]fs.DirStats
@@ -112,6 +113,10 @@ pub mut:
 	scanning_active  bool
 	index_pending    []domain.Entry
 	index_dirty      bool
+	stream_ready     bool
+	stream_side      domain.PaneSide = .left
+	stream_path      string
+	stream_entries   []domain.Entry
 	engine           ops.OperationEngine
 	telemetry        fs.SystemTelemetry
 	last_cpu_pct     int = -1
@@ -178,6 +183,7 @@ pub fn new_demo_state() &AppState {
 	state.icon_path = resolve_asset('atlas_icon.png')
 	state.archive_summary = fs.archive_tool_summary()
 	state.terminal_label = if _, lbl := fs.find_terminal() { lbl } else { 'Terminal' }
+	state.everything = fs.probe_everything()
 	state.rclone_status = fs.probe_rclone()
 	state.init_index(':memory:')
 	state.rebuild_index()
@@ -222,6 +228,7 @@ pub fn new_local_state() &AppState {
 	state.icon_path = resolve_asset('atlas_icon.png')
 	state.archive_summary = fs.archive_tool_summary()
 	state.terminal_label = if _, lbl := fs.find_terminal() { lbl } else { 'Terminal' }
+	state.everything = fs.probe_everything()
 	state.rclone_status = fs.probe_rclone()
 	db_dir := os.join_path(os.getwd(), '.atlas')
 	os.mkdir_all(db_dir) or {}
@@ -516,10 +523,31 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 		s.status = 'Archive VFS: ${arc_entries.len} item(s) in ${inner}'
 		return
 	}
-	entries := s.provider.list(path) or {
-		pane.error_msg = err.msg()
-		s.status = 'Cannot open ${path}: ${err.msg()}'
-		return
+	mut entries := []domain.Entry{}
+	mut has_more := false
+	if !s.using_demo {
+		if s.provider is fs.LocalFS {
+			local := s.provider as fs.LocalFS
+			first, more := local.list_limited(path, 500) or {
+				pane.error_msg = err.msg()
+				s.status = 'Cannot open ${path}: ${err.msg()}'
+				return
+			}
+			entries = first.clone()
+			has_more = more
+		} else {
+			entries = s.provider.list(path) or {
+				pane.error_msg = err.msg()
+				s.status = 'Cannot open ${path}: ${err.msg()}'
+				return
+			}
+		}
+	} else {
+		entries = s.provider.list(path) or {
+			pane.error_msg = err.msg()
+			s.status = 'Cannot open ${path}: ${err.msg()}'
+			return
+		}
 	}
 	pane.error_msg = ''
 	pane.path = path.replace('\\', '/')
@@ -540,6 +568,19 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	}
 	s.apply_filter(side)
 	s.sync_active_tab()
+	if has_more {
+		stream_target := pane.path
+		spawn fn (mut st AppState, target_side domain.PaneSide, target_path string) {
+			local_bg := fs.new_local_fs()
+			full := local_bg.list(target_path) or { return }
+			st.scan_mu.lock()
+			st.stream_side = target_side
+			st.stream_path = target_path
+			st.stream_entries = full
+			st.stream_ready = true
+			st.scan_mu.unlock()
+		}(mut s, side, stream_target)
+	}
 	if !s.using_demo {
 		s.apply_cached_dir_stats(side)
 		if side == s.active_pane {
@@ -551,7 +592,11 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 		s.refresh_graph_edges()
 		s.refresh_preview()
 	}
-	s.status = '${pane.filtered.len} items in ${pane.path}'
+	s.status = if has_more {
+		'Streaming ${pane.path} (first ${pane.filtered.len} shown)...'
+	} else {
+		'${pane.filtered.len} items in ${pane.path}'
+	}
 }
 
 // apply_cached_dir_stats merges any previously computed real folder sizes immediately.
@@ -1033,7 +1078,26 @@ pub fn (mut s AppState) tick() bool {
 		s.index_pending = []domain.Entry{}
 		s.index_dirty = false
 	}
+	got_stream := s.stream_ready
+	mut st_side := s.stream_side
+	mut st_path := ''
+	mut st_entries := []domain.Entry{}
+	if got_stream {
+		st_path = s.stream_path
+		st_entries = s.stream_entries.clone()
+		s.stream_entries = []domain.Entry{}
+		s.stream_ready = false
+	}
 	s.scan_mu.unlock()
+	if got_stream {
+		mut target_pane := if st_side == .left { &s.left } else { &s.right }
+		if target_pane.path == st_path && st_entries.len > target_pane.entries.len {
+			target_pane.entries = st_entries
+			s.apply_filter(st_side)
+			s.status = '${target_pane.filtered.len} items in ${st_path} (streamed)'
+			changed = true
+		}
+	}
 	if dirty_idx && s.idx_ready && pending_batch.len > 0 {
 		s.idx.upsert_batch(pending_batch) or {}
 		s.indexed_count = s.idx.entry_count()
@@ -1403,6 +1467,22 @@ pub fn (mut s AppState) compute_selected_hash() {
 	}
 	s.preview_hash = h
 	s.status = 'SHA-256 verified for ${entry.name}'
+}
+
+pub fn (mut s AppState) run_everything_search(query string) {
+	s.search_query = query
+	if !s.everything.available {
+		s.status = s.everything.message
+		return
+	}
+	sw := time.new_stopwatch()
+	hits := fs.search_everything(s.everything, query, 80) or {
+		s.status = 'Everything: ${err.msg()}'
+		return
+	}
+	ms := sw.elapsed().milliseconds()
+	s.search_results = hits
+	s.status = 'Everything search "${query}": ${hits.len} match(es) in ${ms} ms.'
 }
 
 pub fn (mut s AppState) run_search(query string) {

@@ -138,13 +138,18 @@ pub fn (l &LocalFS) volumes() []domain.Volume {
 }
 
 pub fn (l &LocalFS) list(path string) ![]domain.Entry {
+	entries, _ := l.list_limited(path, 0)!
+	return entries
+}
+
+// list_limited enumerates up to `max_items` entries (0 = unlimited) and reports if more exist.
+pub fn (l &LocalFS) list_limited(path string, max_items int) !([]domain.Entry, bool) {
 	mut base := path.replace('\\', '/')
 	if base.len == 2 && base[1] == `:` {
 		base += '/'
 	}
-	// Trim trailing slash for joins except on drive roots like C:/
 	join_base := if base.len > 3 && base.ends_with('/') { base.trim_right('/') } else { base }
-	items := walk_dir_fast(base)!
+	items, has_more := walk_dir_limited(base, max_items)!
 	mut entries := []domain.Entry{cap: items.len}
 	for it in items {
 		full := if join_base.ends_with('/') {
@@ -174,7 +179,7 @@ pub fn (l &LocalFS) list(path string) ![]domain.Entry {
 			hidden:      it.hidden
 		}
 	}
-	return entries
+	return entries, has_more
 }
 
 pub fn (l &LocalFS) stat(path string) !domain.Entry {
@@ -285,8 +290,15 @@ pub fn (mut l LocalFS) remove(path string, recursive bool) ! {
 	os.rm(path)!
 }
 
-// copy_file copies to a temporary sibling file, verifies SHA-256 checksum, then renames (§7.2).
+// copy_file streams in 2 MB chunks with inline SHA-256 hashing (cutting source reads
+// in half vs os.cp + separate hash), verifies destination hash, and atomically renames.
 pub fn (mut l LocalFS) copy_file(src string, dst string) ! {
+	copy_file_streaming(src, dst, fn (_ i64, _ i64) {})!
+}
+
+// copy_file_streaming copies a file in 2 MB buffered chunks, computes source SHA-256 inline,
+// invokes on_progress(bytes_done, total_bytes), verifies destination hash, and atomically renames.
+pub fn copy_file_streaming(src string, dst string, on_progress fn (i64, i64)) ! {
 	if os.is_link(src) {
 		return error('refusing to blindly copy symlink: ${src}')
 	}
@@ -298,11 +310,37 @@ pub fn (mut l LocalFS) copy_file(src string, dst string) ! {
 		os.mkdir_all(dst_dir)!
 	}
 	tmp_path := '${dst}.atlas_tmp_${os.getpid()}'
-	os.cp(src, tmp_path)!
-	src_hash := file_sha256(src) or {
-		os.rm(tmp_path) or {}
-		return err
+	total := i64(os.file_size(src))
+	mut src_f := os.open(src)!
+	defer { src_f.close() }
+	mut dst_f := os.create(tmp_path)!
+	mut src_h := sha256.new()
+	mut buf := []u8{len: 2 * 1024 * 1024} // 2 MB high-throughput streaming buffer
+	mut done := i64(0)
+	for {
+		n := src_f.read(mut buf) or {
+			if err is os.Eof {
+				break
+			}
+			dst_f.close()
+			os.rm(tmp_path) or {}
+			return err
+		}
+		if n == 0 {
+			break
+		}
+		chunk := unsafe { buf[..n] }
+		dst_f.write(chunk) or {
+			dst_f.close()
+			os.rm(tmp_path) or {}
+			return err
+		}
+		src_h.write(chunk) or {}
+		done += i64(n)
+		on_progress(done, total)
 	}
+	dst_f.close()
+	src_hash := src_h.sum([]).hex()
 	dst_hash := file_sha256(tmp_path) or {
 		os.rm(tmp_path) or {}
 		return err
@@ -321,7 +359,7 @@ pub fn file_sha256(path string) !string {
 	mut f := os.open(path)!
 	defer { f.close() }
 	mut h := sha256.new()
-	mut buf := []u8{len: 65536}
+	mut buf := []u8{len: 1024 * 1024} // 1 MB streaming buffer for fast NVMe/SSD/HDD hashing
 	for {
 		n := f.read(mut buf) or {
 			if err is os.Eof {
