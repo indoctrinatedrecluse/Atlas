@@ -103,6 +103,7 @@ pub mut:
 	dup_groups       []ops.DuplicateGroup
 	graph_edges      []domain.GraphEdge
 	graph_cache_path string
+	spatial_page     int
 	archive_summary  string
 	terminal_label   string = 'Terminal'
 	everything       fs.EverythingStatus
@@ -557,6 +558,9 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	pane.entries = entries
 	pane.scroll_offset = 0
 	pane.selected_idx = 0
+	if side == s.active_pane {
+		s.spatial_page = 0
+	}
 	if push_history {
 		if pane.history_pos + 1 < pane.history.len {
 			pane.history = pane.history[..pane.history_pos + 1].clone()
@@ -778,7 +782,7 @@ fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
 			wsum += wt
 		}
 	}
-	// Precompute top 16 ranked entries once so Spatial & bottom dock never clone/sort per frame!
+	// Precompute sorted list once so Spatial pagination & bottom dock never clone/sort per frame!
 	mut ranked := pane.filtered.clone()
 	ranked.sort_with_compare(fn (a &domain.Entry, b &domain.Entry) int {
 		if a.size != b.size {
@@ -786,11 +790,10 @@ fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
 		}
 		return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
 	})
-	top_n := if ranked.len > 16 { 16 } else { ranked.len }
 	pane.cached_total_bytes = total_b
 	pane.cached_dir_count = dir_n
 	pane.cached_file_count = file_n
-	pane.cached_top_ranked = ranked[..top_n].clone()
+	pane.cached_top_ranked = ranked
 	pane.cached_cat_counts = cat_counts
 	pane.cached_cat_weights = cat_weights
 	pane.cached_cat_wsum = wsum

@@ -71,21 +71,27 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 		]),
 	]
 
-	// Balanced 4-column glowing cluster cards — EVERY folder & file stays crisp and readable!
+	// Balanced 4-column glowing cluster cards with clean pagination across ALL items!
+	pager_h := 28.0
 	stage_y := header_h + 12.0
-	stage_h := math.max(160.0, bounds.height - stage_y - map_bar_h - 10.0)
+	stage_h := math.max(140.0, bounds.height - stage_y - pager_h - map_bar_h - 12.0)
 	pad := 14.0
 	gap := 10.0
 	cols := if bounds.width >= 820 { 4 } else { 3 }
-	rows := math.max(1, math.min(4, int(stage_h / 92.0)))
-	max_cards := math.min(ranked.len, cols * rows)
+	rows := math.max(1, math.min(4, int(stage_h / 90.0)))
+	page_size := cols * rows
+	total_pages := math.max(1, (ranked.len + page_size - 1) / page_size)
+	cur_page := math.max(0, math.min(state.spatial_page, total_pages - 1))
+	start_idx := cur_page * page_size
+	end_idx := math.min(ranked.len, start_idx + page_size)
 	card_w := math.max(120.0, (bounds.width - pad * 2.0 - gap * f64(cols - 1)) / f64(cols))
-	card_h := math.min(108.0, math.max(76.0, (stage_h - gap * f64(rows - 1)) / f64(rows)))
+	card_h := math.min(108.0, math.max(72.0, (stage_h - gap * f64(rows - 1)) / f64(rows)))
 
-	for i := 0; i < max_cards; i++ {
-		e := ranked[i]
-		col := i % cols
-		row := i / cols
+	for gi := start_idx; gi < end_idx; gi++ {
+		e := ranked[gi]
+		slot := gi - start_idx
+		col := slot % cols
+		row := slot / cols
 		cx := pad + f64(col) * (card_w + gap)
 		cy := stage_y + f64(row) * (card_h + gap)
 		sel := e.path == pane.selected_path
@@ -119,7 +125,7 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 			domain.kind_badge(e)
 		}
 
-		kids << ui.button_view('spatial_tile_${i}', ui.rect(cx, cy, card_w, card_h), ui.BoxStyle{
+		kids << ui.button_view('spatial_tile_${gi}', ui.rect(cx, cy, card_w, card_h), ui.BoxStyle{
 			bg:            if sel { p.yellow_dim } else { tile_color(e, p) }
 			radius:        6
 			opacity:       if p.effects { 0.80 } else { 1.0 }
@@ -130,27 +136,27 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 			border_bottom: if sel { 2.0 } else { 1.2 }
 			shadow:        if p.effects && sel { ui.BoxShadow{ color: p.yellow, opacity: 0.30, blur: 12.0 } } else { ui.BoxShadow{} }
 		}, [
-			ui.view('sp_c_top_${i}', ui.rect(0, 0, card_w, 2), box_flat(accent, 1), []ui.Element{}),
-			entry_icon('sp_c_ic_${i}', e, ui.rect(10, 10, 16, 16), accent),
-			ui.label('sp_c_pct_${i}', if total_bytes > 0 && e.size > 0 { '${pct}%' } else { '' }, ui.rect(card_w - 46, 10, 36, 15), ui.TextStyle{
+			ui.view('sp_c_top_${gi}', ui.rect(0, 0, card_w, 2), box_flat(accent, 1), []ui.Element{}),
+			entry_icon('sp_c_ic_${gi}', e, ui.rect(10, 10, 16, 16), accent),
+			ui.label('sp_c_pct_${gi}', if total_bytes > 0 && e.size > 0 { '${pct}%' } else { '' }, ui.rect(card_w - 46, 10, 36, 15), ui.TextStyle{
 				color:       accent
 				size:        9
 				font_family: mono_font
 				bold:        true
 				align:       .right
 			}),
-			ui.label('sp_c_nm_${i}', text_trunc(e.name, 18), ui.rect(10, 31, card_w - 20, 18), ui.TextStyle{
+			ui.label('sp_c_nm_${gi}', text_trunc(e.name, 18), ui.rect(10, 31, card_w - 20, 18), ui.TextStyle{
 				color: if sel { p.yellow } else { p.ink }
 				size:  11
 				bold:  true
 			}),
-			ui.label('sp_c_sz_${i}', '${sz_txt} · ${sub_txt}', ui.rect(10, 50, card_w - 20, 14), ui.TextStyle{
+			ui.label('sp_c_sz_${gi}', '${sz_txt} · ${sub_txt}', ui.rect(10, 50, card_w - 20, 14), ui.TextStyle{
 				color:       p.ink_muted
 				size:        8
 				font_family: mono_font
 			}),
-			ui.view('sp_c_tr_${i}', ui.rect(10, card_h - 14, card_w - 20, 5), box_flat(p.bg_root, 2), [
-				ui.view('sp_c_fl_${i}', ui.rect(0, 0, math.max(3.0, (card_w - 20.0) * bar_ratio), 5), box_flat(accent, 2), []ui.Element{}),
+			ui.view('sp_c_tr_${gi}', ui.rect(10, card_h - 14, card_w - 20, 5), box_flat(p.bg_root, 2), [
+				ui.view('sp_c_fl_${gi}', ui.rect(0, 0, math.max(3.0, (card_w - 20.0) * bar_ratio), 5), box_flat(accent, 2), []ui.Element{}),
 			]),
 		])
 	}
@@ -162,6 +168,35 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 			align: .center
 		})
 	}
+
+	// Neon pagination bar directly beneath the cluster grid (with PgUp / PgDn support!)
+	pg_y := bounds.height - map_bar_h - pager_h - 4.0
+	can_prev := cur_page > 0
+	can_next := cur_page + 1 < total_pages
+	shown_range := if ranked.len > 0 { '${start_idx + 1}–${end_idx} of ${ranked.len}' } else { '0 items' }
+	kids << ui.view('sp_pager', ui.rect(14, pg_y, bounds.width - 28, pager_h - 4), box_flat_transparent(), [
+		ui.button('sp_prev', '< PREV', ui.rect(0, 0, 74, 22), box_bordered(if can_prev { p.bg_panel_alt } else { p.bg_surface }, if can_prev { p.cyan } else { p.border_soft }, 4, 1), ui.TextStyle{
+			color:       if can_prev { p.cyan } else { p.ink_dim }
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		}),
+		ui.label('sp_page_lbl', 'PAGE ${cur_page + 1} / ${total_pages}  ·  ${shown_range}  (PgUp / PgDn)', ui.rect(84, 3, math.max(120.0, bounds.width - 196), 16), ui.TextStyle{
+			color:       if total_pages > 1 { p.yellow } else { p.ink_dim }
+			size:        9
+			font_family: mono_font
+			bold:        total_pages > 1
+			align:       .center
+		}),
+		ui.button('sp_next', 'NEXT >', ui.rect(bounds.width - 102, 0, 74, 22), box_bordered(if can_next { p.bg_panel_alt } else { p.bg_surface }, if can_next { p.cyan } else { p.border_soft }, 4, 1), ui.TextStyle{
+			color:       if can_next { p.cyan } else { p.ink_dim }
+			size:        8
+			font_family: mono_font
+			bold:        true
+			align:       .center
+		}),
+	])
 
 	// Bottom Strip: TRUE linear-proportional SIZE MAP (matches Page 4 top's PROJECTS SIZE MAP!)
 	mb_y := bounds.height - map_bar_h - 2.0

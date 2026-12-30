@@ -1078,6 +1078,14 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'sp_up' { state.go_up(state.active_pane) }
 		'sp_rescan' { state.rescan_active_dir() }
 		'sp_open' { state.activate_selected(state.active_pane) }
+		'sp_prev' {
+			if state.spatial_page > 0 {
+				state.spatial_page--
+			}
+		}
+		'sp_next' {
+			clamp_next_spatial_page(mut state)
+		}
 		'left_back' { state.go_back(.left) }
 		'right_back' { state.go_back(.right) }
 		'left_up' { state.go_up(.left) }
@@ -1326,6 +1334,25 @@ pub fn handle_scroll(mut state app.AppState, id string) {
 	}
 }
 
+fn clamp_next_spatial_page(mut state app.AppState) {
+	win := ui.bounds()
+	w := math.max(960.0, win.width)
+	h := math.max(640.0, win.height)
+	side_w := math.max(150.0, math.min(360.0, state.side_w))
+	insp_w := math.max(220.0, math.min(460.0, state.insp_w))
+	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	stage_h := math.max(140.0, body_h - 62.0 - 28.0 - 96.0 - 12.0)
+	cols := if center_w >= 820 { 4 } else { 3 }
+	rows := math.max(1, math.min(4, int(stage_h / 90.0)))
+	page_size := cols * rows
+	total_n := state.active_pane_ref().cached_top_ranked.len
+	total_pages := math.max(1, (total_n + page_size - 1) / page_size)
+	if state.spatial_page + 1 < total_pages {
+		state.spatial_page++
+	}
+}
+
 // handle_mouse_button powers draggable pane splitters & right-click context menus.
 pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64, y f64) {
 	win := ui.bounds()
@@ -1524,8 +1551,24 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 	match ev.code {
 		.up { ui.consume_key(); state.move_selection(-1, 14) }
 		.down { ui.consume_key(); state.move_selection(1, 14) }
-		.page_up { ui.consume_key(); state.move_selection(-10, 14) }
-		.page_down { ui.consume_key(); state.move_selection(10, 14) }
+		.page_up {
+			ui.consume_key()
+			if state.mode == .spatial {
+				if state.spatial_page > 0 {
+					state.spatial_page--
+				}
+			} else {
+				state.move_selection(-10, 14)
+			}
+		}
+		.page_down {
+			ui.consume_key()
+			if state.mode == .spatial {
+				clamp_next_spatial_page(mut state)
+			} else {
+				state.move_selection(10, 14)
+			}
+		}
 		.enter { ui.consume_key(); state.activate_selected(state.active_pane) }
 		.backspace { ui.consume_key(); state.go_up(state.active_pane) }
 		.tab {
