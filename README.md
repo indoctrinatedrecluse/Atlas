@@ -1,62 +1,68 @@
 # ATLAS
 
-Next-generation, cyberpunk-inspired dual-pane native file manager built in **V** and **V UI**.
+A next-generation, cyberpunk-inspired dual-pane native desktop file manager built in **V** and **V UI**.
 
-> **Design rule:** Useful first, spectacular second. Core filesystem logic, operations, and state live behind interfaces completely decoupled from the UI layer.
+## Project Brief
 
-## Prerequisites
+ATLAS pairs a high-contrast, translucent Neon Graphite workspace with a strictly decoupled, interface-driven core filesystem engine. Core file providers, async operations, undo/redo history, indexing, and plugin manifests operate independently from the presentation layer so the app stays responsive, testable, and safe to use on real local drives.
 
-The current `vlang/ui` module (which merged `vlang/ui2` and moved the legacy API to the `ui-old` branch) requires a **recent V build (2026-12-16 / commit `3f1f4038da` or newer)** when using the custom `gg`/Sokol renderer.
+## Scope
 
-1. Install V (from source or official release) and ensure `v` is on your `PATH`.
-   - On Windows, the bundled MinGW 6.3.0 in `C:\MinGW\bin` is very old—use V's built-in `tcc`, MSVC Build Tools, or a modern MinGW-w64 toolchain.
-2. Install the V UI module:
-   ```powershell
-   v install ui
-   ```
-   (Or clone `https://github.com/vlang/ui` and link/place it at `~/.vmodules/ui`.)
+- **Dual-pane browsing:** Independent tabs, Grid and List views, multi-selection checkboxes, batch operations, pattern-based batch rename, draggable splitters, and a feature-rich right-click context menu.
+- **Visual workspace modes:** `BROWSER`, `SPATIAL` (balanced storage clusters + proportional size map), `GRAPH` (file imports, symlinks, stem pairs, and duplicate-size links), `SEARCH` (SQLite FTS5 + facet filters + duplicate scan), `OPERATIONS` (async queue + visual Undo/Redo timeline), and `PLUGINS` (capability probes & manifest allowlists).
+- **In-app media & archive tools:** Pure-V image dimension parsing, syntax-highlighted code preview, `bsdtar` virtual archive browsing/extraction/zipping, Recycle Bin deletion, and SHA-256 verification.
+- **Distribution & updates:** Portable ZIP, Inno Setup Windows installer (shared icon, optional Explorer integration, Control Panel entries), and SHA-256 verified in-place auto-updater via GitHub Releases.
+- **Out of scope:** Built-in cloud sync daemons (delegated to optional `rclone` probing), arbitrary un-sandboxed script execution, and modifying OS system directories without explicit user action.
 
-## Running ATLAS
+## Stack
 
-```powershell
-# Custom gg/Sokol renderer (recommended for the full cyberpunk Neon Graphite theme)
-v -d ui_custom_rendering run .
-
-# Native Windows controls renderer (great for Phase 0 side-by-side comparison)
-v run .
-
-# Launch directly on your real local drives (default!)
-.\atlas.exe
-
-# Launch in the seeded in-memory Demo sandbox
-.\atlas.exe --demo
-```
-
-## Running Tests
-
-```powershell
-v test .
-```
-
-## Keyboard Shortcuts
-
-| Key | Action |
+| Layer | Technology |
 | --- | --- |
-| `Up` / `Down` | Move selection |
-| `PageUp` / `PageDown` | Jump 10 rows |
-| `Enter` | Open folder / symlink or preview file |
-| `Backspace` | Go to parent folder |
-| `Tab` | Switch active pane (`L` ↔ `R`) |
-| `F5` | Queue copy selected file to opposite pane |
-| `F6` | Queue move selected file to opposite pane |
-| `F8` | Queue delete selected entry |
+| Language & Runtime | **V** (`0.5.x`, MSVC x64 release builds) |
+| Desktop UI | **`vlang/ui`** (custom `gg`/Sokol renderer + native Windows backend) |
+| Indexing & Search | **SQLite 3** with **`FTS5`** (`db.sqlite`, `-DSQLITE_ENABLE_FTS5`) |
+| Archives & Shell | **`bsdtar` / `libarchive`**, Windows `Shell32` / `Kernel32` FFI, `wt.exe` / PowerShell |
+| Config & Manifests | **TOML** (`.atlas/config.toml`), **JSON** (`json2`) |
+| Packaging & CI | **Inno Setup 6**, **PowerShell**, **GitHub Actions** |
 
-## Quick Controls in Topbar
+## Architecture
 
-- **Mode Tabs:** `BROWSER` · `SPATIAL` · `GRAPH` · `SEARCH` · `OPERATIONS` · `PLUGINS`
-- **`DEMO FS` / `LOCAL FS`:** Toggle between seeded in-memory workspace and live local disk
-- **`DOCK ON` / `DOCK OFF`:** Collapse or expand the Storage / Spatial / Graph bottom dock
-- **`NEON` / `HI-CON`:** Switch between Neon Graphite and high-contrast accessible palette
-- **`CMP` / `COMF`:** Toggle row density (compact vs comfortable)
+```mermaid
+flowchart TB
+    subgraph UI["Presentation Layer  ·  V UI / gg / Sokol"]
+        SHELL["ui_shell/shell.v<br/>Topbar · Sidebar · Inspector · About · Modals"]
+        BROW["ui_shell/browser.v<br/>Dual Panes · Grid/List · Multi-Select · Splitters"]
+        MODES["ui_shell/modes.v<br/>Spatial · Graph · Search · Ops Timeline · Plugins"]
+        EXT["context_menu.v · syntax.v · cyber_widgets.v<br/>Context Menu · Code Highlight · Vector Gauges"]
+    end
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layer map and Phase 0–1 checklist.
+    subgraph APP["Application Layer  ·  State & Orchestration"]
+        STATE["app/state.v · app/actions.v<br/>Tabs · Selection · Modals · Command Palette"]
+        CFG["app/config.v · app/updater.v<br/>TOML Persistence · SHA-256 Updater"]
+    end
+
+    subgraph CORE["Core Engines  ·  Pure V · Thread-Safe"]
+        OPS["ops/<br/>Async Queue · Undo/Redo Stack · SHA-256 Dup Finder"]
+        IDX["index/<br/>SQLite + FTS5 · Facet Filters · Tags"]
+        PLG["plugins/<br/>JSON Manifests · Permission Allowlist"]
+        DOM["domain/<br/>Entry · Volume · Query · Interfaces"]
+    end
+
+    subgraph FS["Providers & OS Integration  ·  Win32 / CLI"]
+        LOCAL["fs/local.v · fs/memory.v<br/>LocalFS (Recycle Bin) · MemoryFS (Demo)"]
+        TOOLS["fs/archive.v · fs/media_meta.v · fs/shell_actions.v<br/>bsdtar VFS · Image Headers · Explorer / VS Code"]
+        TEL["fs/telemetry.v · fs/stats.v · fs/deps.v · fs/watcher.v<br/>CPU/RAM · Async Dir Scan · Import Graph · Watcher"]
+    end
+
+    UI --> APP
+    APP --> OPS
+    APP --> IDX
+    APP --> PLG
+    APP --> DOM
+    OPS --> DOM
+    IDX --> DOM
+    PLG --> DOM
+    FS -. implements .-> DOM
+    APP --> FS
+    OPS --> FS
+```

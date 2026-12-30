@@ -12,10 +12,10 @@
   #define MyAppVersion "0.1.0"
 #endif
 #ifndef MyAppPublisher
-  #define MyAppPublisher "ATLAS Project"
+  #define MyAppPublisher "indoctrinatedrecluse"
 #endif
 #ifndef MyAppURL
-  #define MyAppURL "https://github.com/OWNER/ATLAS"
+  #define MyAppURL "https://github.com/indoctrinatedrecluse/Atlas"
 #endif
 #ifndef SourceDistDir
   #define SourceDistDir "..\dist"

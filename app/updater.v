@@ -119,7 +119,7 @@ pub fn check_for_update(repo_slug string) UpdateCheckResult {
 			current_ver:    app_version
 			installed_mode: installed
 			install_dir:    install_dir
-			message:        'Set ATLAS_REPO env var (e.g. user/ATLAS) to enable GitHub update checks.'
+			message:        'Set ATLAS_REPO env var (default: indoctrinatedrecluse/Atlas) to check GitHub releases.'
 		}
 	}
 	curl_bin := os.find_abs_path_of_executable('curl') or {

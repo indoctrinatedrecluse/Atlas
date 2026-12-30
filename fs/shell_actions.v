@@ -66,3 +66,21 @@ pub fn open_in_vscode(path string) !string {
 	p.run()
 	return 'Opened ${os.file_name(path)} in VS Code'
 }
+
+// open_external_url opens an https:// link in the user's default browser.
+pub fn open_external_url(url string) !string {
+	if !url.starts_with('https://') && !url.starts_with('http://') {
+		return error('refusing to open non-http URL: ${url}')
+	}
+	$if windows {
+		rdll := os.find_abs_path_of_executable('rundll32') or {
+			return error('rundll32.exe not found')
+		}
+		mut p := os.new_process(rdll)
+		p.set_args(['url.dll,FileProtocolHandler', url])
+		p.run()
+		return 'Opened ${url}'
+	} $else {
+		return error('open_external_url not supported on this platform')
+	}
+}

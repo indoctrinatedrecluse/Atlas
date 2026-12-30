@@ -259,6 +259,7 @@ pub fn palette_commands(state &AppState) []PaletteCommand {
 		PaletteCommand{ id: 'cmd_bench_10k', title: 'Run 10K-row MemoryFS virtualization benchmark', shortcut: '', group: 'PERF' },
 		PaletteCommand{ id: 'cmd_toggle_trash', title: 'Toggle Recycle Bin vs Permanent delete', shortcut: '', group: 'SAFE' },
 		PaletteCommand{ id: 'cmd_check_update', title: 'Check for ATLAS updates (SHA-256 verified)', shortcut: '', group: 'SYS' },
+		PaletteCommand{ id: 'cmd_about', title: 'About ATLAS (author & links)', shortcut: '', group: 'HELP' },
 		PaletteCommand{ id: 'cmd_refresh', title: 'Refresh both panes', shortcut: 'Ctrl+R', group: 'SYS' },
 	]
 	q := state.palette_query.trim_space().to_lower()
@@ -1072,9 +1073,18 @@ pub fn (mut s AppState) scan_duplicates() {
 }
 
 pub fn (mut s AppState) check_updates() {
-	repo := os.getenv('ATLAS_REPO')
+	env_repo := os.getenv('ATLAS_REPO').trim_space()
+	repo := if env_repo.len > 0 { env_repo } else { 'indoctrinatedrecluse/Atlas' }
 	res := check_for_update(repo)
 	s.status = res.message
+}
+
+pub fn (mut s AppState) open_url(url string) {
+	msg := fs.open_external_url(url) or {
+		s.status = 'Open URL failed: ${err.msg()}'
+		return
+	}
+	s.status = msg
 }
 
 pub fn (mut s AppState) launch_terminal() {

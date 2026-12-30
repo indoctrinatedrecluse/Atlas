@@ -17,10 +17,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "ATLAS Project"
+            VALUE "CompanyName",      "indoctrinatedrecluse (Abhishek Mitra)"
             VALUE "FileDescription",  "ATLAS - Next-Generation File Manager"
             VALUE "FileVersion",      "0.1.0.0"
             VALUE "InternalName",     "atlas.exe"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 indoctrinatedrecluse (Abhishek Mitra)"
             VALUE "OriginalFilename", "atlas.exe"
             VALUE "ProductName",      "ATLAS File Manager"
             VALUE "ProductVersion",   "0.1.0.0"

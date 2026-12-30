@@ -86,7 +86,7 @@ if (-not $iscc) {
 $setupName = "ATLAS-$Version-windows-x64-setup.exe"
 $setupPath = Join-Path $dist $setupName
 if ($iscc -and (Test-Path $installerScript)) {
-  $repoUrl = if ($RepoSlug) { "https://github.com/$RepoSlug" } else { "https://github.com/OWNER/ATLAS" }
+  $repoUrl = if ($RepoSlug) { "https://github.com/$RepoSlug" } else { "https://github.com/indoctrinatedrecluse/Atlas" }
   & $iscc "/DMyAppVersion=$Version" "/DMyAppURL=$repoUrl" "/DSourceDistDir=$dist" $installerScript
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed!" }
 } else {

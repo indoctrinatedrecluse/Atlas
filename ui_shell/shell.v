@@ -747,13 +747,51 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 					font_family: mono_font
 					bold:        true
 				})
-				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 186, frame.width - 24, math.max(120.0, frame.height - 198)), ui.TextStyle{
+				about_h := 112.0
+				sc_h := math.max(120.0, frame.height - 196.0 - about_h)
+				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 184, frame.width - 24, sc_h), ui.TextStyle{
 					color:       p.ink_muted
 					size:        9
 					font_family: mono_font
 					lines:       0
 					valign:      .top
 				})
+				about_y := frame.height - about_h - 10.0
+				bw := (frame.width - 42.0) / 2.0
+				kids << ui.view('insp_about_card', ui.rect(10, about_y, frame.width - 20, about_h), box_glow(p.bg_root, p.cyan, 6, 1, p.cyan, 0.22, p.effects), [
+					ui.label('about_hdr', 'ABOUT ATLAS', ui.rect(10, 8, frame.width - 40, 14), ui.TextStyle{
+						color:       p.yellow
+						size:        9
+						font_family: mono_font
+						bold:        true
+					}),
+					ui.label('about_msg', 'Made with love by\nindoctrinatedrecluse\n(Abhishek Mitra)', ui.rect(10, 25, frame.width - 40, 42), ui.TextStyle{
+						color:  p.ink
+						size:   10
+						bold:   true
+						lines:  0
+						valign: .top
+					}),
+					ui.label('about_lic', 'License: Apache-2.0', ui.rect(10, 68, frame.width - 40, 12), ui.TextStyle{
+						color:       p.ink_dim
+						size:        8
+						font_family: mono_font
+					}),
+					ui.button('about_github', 'GITHUB', ui.rect(10, 83, bw, 21), box_bordered(p.bg_panel_alt, p.cyan, 4, 1), ui.TextStyle{
+						color:       p.cyan
+						size:        8
+						font_family: mono_font
+						bold:        true
+						align:       .center
+					}),
+					ui.button('about_portfolio', 'PORTFOLIO', ui.rect(14 + bw, 83, bw, 21), box_bordered(p.bg_panel_alt, p.magenta, 4, 1), ui.TextStyle{
+						color:       p.magenta
+						size:        8
+						font_family: mono_font
+						bold:        true
+						align:       .center
+					}),
+				])
 			}
 		}
 	} else {
@@ -969,6 +1007,8 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'insp_tab_inspector' { state.inspector_tab = .inspector }
 		'insp_tab_preview' { state.inspector_tab = .preview; state.refresh_preview() }
 		'insp_tab_info' { state.inspector_tab = .info }
+		'about_github' { state.open_url('https://github.com/indoctrinatedrecluse/') }
+		'about_portfolio' { state.open_url('https://portfolio-flutter-78bcf.web.app/') }
 		'insp_hash_btn' { state.compute_selected_hash(); state.inspector_tab = .inspector }
 		'insp_qa_tag', 'insp_tag_plus' { state.open_add_tag_modal() }
 		'insp_qa_ren', 'act_rename' { state.open_rename_modal() }
@@ -1149,6 +1189,7 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 		'cmd_bench_10k' { state.run_bench_10k() }
 		'cmd_toggle_trash' { state.toggle_recycle_bin(); state.persist_config() }
 		'cmd_check_update' { state.check_updates() }
+		'cmd_about' { state.inspector_tab = .info; state.status = 'Made with love by indoctrinatedrecluse (Abhishek Mitra)' }
 		'cmd_refresh' { state.reload_both() }
 		else {}
 	}
