@@ -1053,6 +1053,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'ctx_reveal' { state.close_context_menu(); state.reveal_selected_explorer(false) }
 		'ctx_reveal_dir' { state.close_context_menu(); state.reveal_selected_explorer(true) }
 		'ctx_term' { state.close_context_menu(); state.launch_terminal() }
+		'ctx_term_sel' { state.close_context_menu(); state.launch_terminal_at_context() }
 		'ctx_copy_other' { state.close_context_menu(); state.batch_enqueue_copy() }
 		'ctx_move_other' { state.close_context_menu(); state.batch_enqueue_move() }
 		'ctx_duplicate' { state.close_context_menu(); state.duplicate_selected_here() }
@@ -1371,15 +1372,41 @@ pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64,
 			}
 			pane_split_x := center_x + (center_w - gap) * math.max(0.25, math.min(0.75, state.pane_split))
 			state.active_pane = if x < pane_split_x { .left } else { .right }
-			// If clicking inside list viewport, auto-focus row under pointer
+			// Auto-focus the list row or grid card under the right-click pointer
 			pane := state.active_pane_ref()
+			pane_x := if state.active_pane == .left { center_x } else { pane_split_x + gap }
+			pane_w := if state.active_pane == .left {
+				pane_split_x - center_x
+			} else {
+				(center_x + center_w) - (pane_split_x + gap)
+			}
 			row_top := body_y + tab_bar_h + 4.0 + 34.0 + 30.0 + (if pane.view_mode == .list { 23.0 } else { 0.0 })
 			row_bot := body_y + body_h - dock_h - (if dock_h > 0 { gap } else { 0.0 }) - 24.0
-			if pane.view_mode == .list && y >= row_top && y <= row_bot {
-				row_h := if state.density == .compact { 26.0 } else { 33.0 }
-				idx := pane.scroll_offset + int((y - row_top) / row_h)
-				if idx >= 0 && idx < pane.filtered.len {
-					state.select_row(state.active_pane, idx)
+			if y >= row_top && y <= row_bot {
+				if pane.view_mode == .list {
+					row_h := if state.density == .compact { 26.0 } else { 33.0 }
+					idx := pane.scroll_offset + int((y - row_top) / row_h)
+					if idx >= 0 && idx < pane.filtered.len {
+						state.select_row(state.active_pane, idx)
+					}
+				} else {
+					pad := 8.0
+					ggap := 8.0
+					cols := math.max(2, int((pane_w - pad * 2.0 + ggap) / 106.0))
+					card_w := math.max(82.0, (pane_w - pad * 2.0 - ggap * f64(cols - 1)) / f64(cols))
+					card_h := 94.0
+					lx := x - pane_x - pad
+					ly := y - row_top - pad
+					if lx >= 0 && ly >= 0 {
+						col := int(lx / (card_w + ggap))
+						row := int(ly / (card_h + ggap))
+						if col >= 0 && col < cols && row >= 0 {
+							idx := pane.scroll_offset + row * cols + col
+							if idx >= 0 && idx < pane.filtered.len {
+								state.select_row(state.active_pane, idx)
+							}
+						}
+					}
 				}
 			}
 		}

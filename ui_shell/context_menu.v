@@ -18,6 +18,7 @@ pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Eleme
 	sel := state.active_pane_ref().selected_entry()
 	multi_n := state.selected_count()
 	is_arc := if e := sel { e.kind == .archive } else { false }
+	is_dir := if e := sel { e.kind == .dir } else { false }
 	has_sel := sel != none
 
 	mut items := []CtxItem{}
@@ -27,6 +28,9 @@ pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Eleme
 		items << CtxItem{ id: 'ctx_open_with', label: 'Open With...', shortcut: '', color: p.ink }
 		items << CtxItem{ id: 'ctx_open_vscode', label: 'Open in VS Code', shortcut: '', color: p.cyan }
 		items << CtxItem{ id: 'ctx_reveal', label: 'Reveal in Explorer', shortcut: '', color: p.ink_muted }
+		if is_dir {
+			items << CtxItem{ id: 'ctx_term_sel', label: 'Open Terminal in Folder', shortcut: '', color: p.cyan }
+		}
 		items << CtxItem{ id: 'ctx_term', label: 'Open Terminal Here', shortcut: '', color: p.cyan, sep: true }
 
 		lbl_suffix := if multi_n > 1 { ' (${multi_n})' } else { '' }

@@ -1088,7 +1088,34 @@ pub fn (mut s AppState) open_url(url string) {
 }
 
 pub fn (mut s AppState) launch_terminal() {
-	target := if s.using_demo { os.getwd() } else { s.active_pane_ref().path }
+	mut raw := if s.using_demo { os.getwd() } else { s.active_pane_ref().path }
+	if raw.contains('::') {
+		raw = domain.parent_path(raw.all_before('::'))
+	}
+	msg := fs.open_terminal_at(raw) or {
+		s.status = 'Terminal launch failed: ${err.msg()}'
+		return
+	}
+	s.status = msg
+}
+
+// launch_terminal_at_context opens Windows Terminal / PowerShell inside the right-clicked
+// folder (or the containing folder for files and virtual archive entries).
+pub fn (mut s AppState) launch_terminal_at_context() {
+	mut target := if s.using_demo { os.getwd() } else { s.active_pane_ref().path }
+	if !s.using_demo {
+		if sel := s.active_pane_ref().selected_entry() {
+			target = if sel.path.contains('::') {
+				domain.parent_path(sel.path.all_before('::'))
+			} else if sel.kind == .dir {
+				sel.path
+			} else {
+				domain.parent_path(sel.path)
+			}
+		} else if target.contains('::') {
+			target = domain.parent_path(target.all_before('::'))
+		}
+	}
 	msg := fs.open_terminal_at(target) or {
 		s.status = 'Terminal launch failed: ${err.msg()}'
 		return
