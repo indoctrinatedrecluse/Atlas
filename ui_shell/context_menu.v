@@ -21,6 +21,7 @@ pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Eleme
 	is_dir := if e := sel { e.kind == .dir } else { false }
 	has_sel := sel != none
 
+	term_lbl := if state.terminal_label.len > 0 { state.terminal_label } else { 'Terminal' }
 	mut items := []CtxItem{}
 	if has_sel {
 		items << CtxItem{ id: 'ctx_open', label: if is_arc { 'Browse Archive Inside' } else { 'Open / Preview' }, shortcut: 'Enter', color: p.yellow }
@@ -29,9 +30,9 @@ pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Eleme
 		items << CtxItem{ id: 'ctx_open_vscode', label: 'Open in VS Code', shortcut: '', color: p.cyan }
 		items << CtxItem{ id: 'ctx_reveal', label: 'Reveal in Explorer', shortcut: '', color: p.ink_muted }
 		if is_dir {
-			items << CtxItem{ id: 'ctx_term_sel', label: 'Open Terminal in Folder', shortcut: '', color: p.cyan }
+			items << CtxItem{ id: 'ctx_term_sel', label: 'Open ${term_lbl} in Folder', shortcut: '', color: p.cyan }
 		}
-		items << CtxItem{ id: 'ctx_term', label: 'Open Terminal Here', shortcut: '', color: p.cyan, sep: true }
+		items << CtxItem{ id: 'ctx_term', label: 'Open ${term_lbl} Here', shortcut: '', color: p.cyan, sep: true }
 
 		lbl_suffix := if multi_n > 1 { ' (${multi_n})' } else { '' }
 		items << CtxItem{ id: 'ctx_copy_other', label: 'Copy to Other Pane${lbl_suffix}', shortcut: 'F5', color: p.yellow }
@@ -53,13 +54,13 @@ pub fn build_context_menu(state &app.AppState, w f64, h f64, p Palette) ui.Eleme
 	} else {
 		items << CtxItem{ id: 'ctx_mkdir', label: 'New Folder', shortcut: 'F7', color: p.green }
 		items << CtxItem{ id: 'ctx_newfile', label: 'New Empty File', shortcut: '', color: p.cyan }
-		items << CtxItem{ id: 'ctx_term', label: 'Open Terminal Here', shortcut: '', color: p.cyan, sep: true }
+		items << CtxItem{ id: 'ctx_term', label: 'Open ${term_lbl} Here', shortcut: '', color: p.cyan, sep: true }
 		items << CtxItem{ id: 'ctx_select_all', label: 'Select All', shortcut: 'Ctrl+A', color: p.yellow }
 		items << CtxItem{ id: 'ctx_refresh', label: 'Refresh Pane', shortcut: 'Ctrl+R', color: p.ink }
 		items << CtxItem{ id: 'ctx_reveal_dir', label: 'Reveal Folder in Explorer', shortcut: '', color: p.ink_muted }
 	}
 
-	mw := 248.0
+	mw := 268.0
 	item_h := 22.0
 	sep_h := 6.0
 	mut total_h := 12.0

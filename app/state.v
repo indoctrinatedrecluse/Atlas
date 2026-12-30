@@ -95,6 +95,7 @@ pub mut:
 	dup_groups       []ops.DuplicateGroup
 	graph_edges      []domain.GraphEdge
 	archive_summary  string
+	terminal_label   string = 'Terminal'
 	rclone_status    fs.RcloneStatus
 	scan_mu          sync.Mutex
 	dir_stats_cache  map[string]fs.DirStats
@@ -162,6 +163,7 @@ pub fn new_demo_state() &AppState {
 	state.backdrop_path = resolve_backdrop()
 	state.icon_path = resolve_asset('atlas_icon.png')
 	state.archive_summary = fs.archive_tool_summary()
+	state.terminal_label = if _, lbl := fs.find_terminal() { lbl } else { 'Terminal' }
 	state.rclone_status = fs.probe_rclone()
 	state.init_index(':memory:')
 	state.rebuild_index()
@@ -205,6 +207,7 @@ pub fn new_local_state() &AppState {
 	state.backdrop_path = resolve_backdrop()
 	state.icon_path = resolve_asset('atlas_icon.png')
 	state.archive_summary = fs.archive_tool_summary()
+	state.terminal_label = if _, lbl := fs.find_terminal() { lbl } else { 'Terminal' }
 	state.rclone_status = fs.probe_rclone()
 	db_dir := os.join_path(os.getwd(), '.atlas')
 	os.mkdir_all(db_dir) or {}
