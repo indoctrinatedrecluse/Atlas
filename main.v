@@ -52,8 +52,9 @@ fn schedule_tick() {
 				icon_applied = true
 			}
 		}
-		atlas_app.tick()
-		ui.request_refresh()
+		if atlas_app.tick() {
+			ui.request_refresh()
+		}
 		schedule_tick()
 	})
 }

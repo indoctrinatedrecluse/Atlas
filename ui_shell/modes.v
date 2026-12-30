@@ -13,14 +13,8 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 	header_h := 50.0
 	map_bar_h := 96.0
 
-	mut ranked := pane.filtered.clone()
-	ranked.sort_with_compare(fn (a &domain.Entry, b &domain.Entry) int {
-		if a.size != b.size {
-			return if a.size > b.size { -1 } else { 1 }
-		}
-		return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
-	})
-
+	// Use precomputed cached_top_ranked (zero per-frame clone/sort!).
+	ranked := pane.cached_top_ranked
 	mut total_bytes := i64(0)
 	mut max_bytes := i64(0)
 	for e in ranked {

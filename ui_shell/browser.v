@@ -236,17 +236,16 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 		kids << build_grid_viewport(prefix, pane, multi_sel, using_demo, ui.rect(1, list_y, frame.width - 2, list_h), p)
 	}
 
-	// Footer strip (+ batch action badges when multi-selected!)
-	mut dir_cnt := 0
-	mut file_cnt := 0
+	// Footer strip (+ batch action badges when multi-selected!) — uses O(1) cached counts!
 	mut pane_sel_n := 0
-	for e in pane.filtered {
-		if e.kind == .dir { dir_cnt++ } else { file_cnt++ }
-		if multi_sel[e.path] { pane_sel_n++ }
+	if multi_sel.len > 0 {
+		for e in pane.filtered {
+			if multi_sel[e.path] { pane_sel_n++ }
+		}
 	}
 	sel_info := if e := pane.selected_entry() { text_trunc(e.name, 16) } else { '—' }
 	mut foot_kids := [
-		ui.label('${prefix}_ft_count', '${dir_cnt}d · ${file_cnt}f · ${domain.format_bytes(pane.total_size())}', ui.rect(8, 4, 152, 16), ui.TextStyle{
+		ui.label('${prefix}_ft_count', '${pane.cached_dir_count}d · ${pane.cached_file_count}f · ${domain.format_bytes(pane.cached_total_bytes)}', ui.rect(8, 4, 152, 16), ui.TextStyle{
 			color:       p.ink_muted
 			size:        9
 			font_family: mono_font
@@ -609,14 +608,8 @@ fn build_bottom_dock(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 			align:       .right
 		}),
 	]
-	// Use a 2-row cluster mosaic combining largest files + top dirs so the dock never collapses into 3 thin stripes.
-	mut ranked := active_pane.filtered.clone()
-	ranked.sort_with_compare(fn (a &domain.Entry, b &domain.Entry) int {
-		if a.size != b.size {
-			return if a.size > b.size { -1 } else { 1 }
-		}
-		return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
-	})
+	// Use precomputed cached_top_ranked (zero per-frame clone/sort!).
+	ranked := active_pane.cached_top_ranked
 	max_clusters := math.min(6, ranked.len)
 	if max_clusters > 0 {
 		mcols := math.min(3, max_clusters)

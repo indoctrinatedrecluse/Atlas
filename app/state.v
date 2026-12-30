@@ -37,19 +37,27 @@ pub mut:
 
 pub struct PaneState {
 pub mut:
-	path          string
-	entries       []domain.Entry
-	filtered      []domain.Entry
-	selected_idx  int
-	selected_path string
-	scroll_offset int // first visible row / card index (virtualized window)
-	sort_field    domain.SortField = .name
-	sort_dir      domain.SortDir   = .asc
-	view_mode     domain.ViewMode  = .list
-	filter_text   string
-	history       []string
-	history_pos   int = -1
-	error_msg     string
+	path                 string
+	entries              []domain.Entry
+	filtered             []domain.Entry
+	selected_idx         int
+	selected_path        string
+	scroll_offset        int // first visible row / card index (virtualized window)
+	sort_field           domain.SortField = .name
+	sort_dir             domain.SortDir   = .asc
+	view_mode            domain.ViewMode  = .list
+	filter_text          string
+	history              []string
+	history_pos          int = -1
+	error_msg            string
+	// Cached summaries updated once on filter/stats refresh so UI frames stay O(visible_rows)!
+	cached_total_bytes   i64
+	cached_dir_count     int
+	cached_file_count    int
+	cached_top_ranked    []domain.Entry
+	cached_cat_counts    map[string]int
+	cached_cat_weights   map[string]f64
+	cached_cat_wsum      f64
 }
 
 pub fn (p &PaneState) selected_entry() ?domain.Entry {
@@ -94,6 +102,7 @@ pub mut:
 	dup_summary      string
 	dup_groups       []ops.DuplicateGroup
 	graph_edges      []domain.GraphEdge
+	graph_cache_path string
 	archive_summary  string
 	terminal_label   string = 'Terminal'
 	rclone_status    fs.RcloneStatus
@@ -101,8 +110,12 @@ pub mut:
 	dir_stats_cache  map[string]fs.DirStats
 	stats_dirty      bool
 	scanning_active  bool
+	index_pending    []domain.Entry
+	index_dirty      bool
 	engine           ops.OperationEngine
 	telemetry        fs.SystemTelemetry
+	last_cpu_pct     int = -1
+	last_ram_pct     int = -1
 	watcher          fs.DirWatcher
 	idx              index.SQLiteIndex
 	idx_ready        bool
@@ -116,6 +129,7 @@ pub mut:
 	preview_img_path string
 	preview_img_meta string
 	preview_ext      string
+	preview_cache_key string
 	backdrop_path    string
 	icon_path        string
 	status           string = 'ATLAS online — Demo MemoryFS active · Ctrl+K for Command Palette.'
@@ -215,7 +229,7 @@ pub fn new_local_state() &AppState {
 	state.plugins = fs.probe_system_capabilities(state.idx.has_fts5)
 	state.plugins << plugins.load_manifests('plugins/manifests')
 	state.refresh_graph_edges()
-	state.rebuild_index()
+	state.start_async_index()
 	state.start_async_dir_scan(.left)
 	state.refresh_preview()
 	return state
@@ -628,6 +642,10 @@ pub fn (mut s AppState) populate_dir_stats(side domain.PaneSide) {
 
 pub fn (mut s AppState) refresh_graph_edges() {
 	pane := s.active_pane_ref()
+	if s.graph_cache_path == pane.path && s.graph_edges.len > 0 {
+		return
+	}
+	s.graph_cache_path = pane.path
 	if s.using_demo {
 		s.graph_edges = domain.build_graph_edges(pane.filtered)
 	} else {
@@ -681,6 +699,56 @@ pub fn (mut s AppState) apply_filter(side domain.PaneSide) {
 			pane.selected_path = pane.filtered[pane.selected_idx].path
 		}
 	}
+	recompute_pane_cache(mut pane, s.show_hidden)
+}
+
+fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
+	mut total_b := i64(0)
+	mut dir_n := 0
+	mut file_n := 0
+	mut cat_counts := map[string]int{}
+	mut cat_weights := map[string]f64{}
+	mut wsum := 0.0
+	for e in pane.entries {
+		total_b += e.size
+		if !show_hidden && e.hidden {
+			continue
+		}
+		c := domain.asset_category(e)
+		cat_counts[c] = (cat_counts[c] or { 0 }) + 1
+	}
+	for e in pane.filtered {
+		if e.kind == .dir {
+			dir_n++
+		} else {
+			file_n++
+		}
+	}
+	use_size := total_b > 0
+	for e in pane.filtered {
+		c := domain.asset_category(e)
+		wt := if use_size { f64(e.size) } else { 1.0 }
+		if wt > 0 {
+			cat_weights[c] = (cat_weights[c] or { 0.0 }) + wt
+			wsum += wt
+		}
+	}
+	// Precompute top 16 ranked entries once so Spatial & bottom dock never clone/sort per frame!
+	mut ranked := pane.filtered.clone()
+	ranked.sort_with_compare(fn (a &domain.Entry, b &domain.Entry) int {
+		if a.size != b.size {
+			return if a.size > b.size { -1 } else { 1 }
+		}
+		return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
+	})
+	top_n := if ranked.len > 16 { 16 } else { ranked.len }
+	pane.cached_total_bytes = total_b
+	pane.cached_dir_count = dir_n
+	pane.cached_file_count = file_n
+	pane.cached_top_ranked = ranked[..top_n].clone()
+	pane.cached_cat_counts = cat_counts
+	pane.cached_cat_weights = cat_weights
+	pane.cached_cat_wsum = wsum
 }
 
 pub fn (mut s AppState) select_row(side domain.PaneSide, idx int) {
@@ -692,7 +760,10 @@ pub fn (mut s AppState) select_row(side domain.PaneSide, idx int) {
 	pane.selected_idx = idx
 	pane.selected_path = pane.filtered[idx].path
 	s.preview_hash = ''
-	s.refresh_graph_edges()
+	// Graph edges are cached per folder — only refresh on directory switch, not every click!
+	if s.graph_cache_path != pane.path {
+		s.refresh_graph_edges()
+	}
 	s.refresh_preview()
 	s.status = 'Selected: ${pane.filtered[idx].name}'
 }
@@ -945,12 +1016,29 @@ pub fn (mut s AppState) run_queue() {
 pub fn (mut s AppState) tick() bool {
 	s.telemetry.sample()
 	mut changed := false
+	if s.telemetry.cpu_pct != s.last_cpu_pct || s.telemetry.ram_pct != s.last_ram_pct {
+		s.last_cpu_pct = s.telemetry.cpu_pct
+		s.last_ram_pct = s.telemetry.ram_pct
+		changed = true
+	}
 	s.scan_mu.lock()
 	dirty_stats := s.stats_dirty
 	if dirty_stats {
 		s.stats_dirty = false
 	}
+	dirty_idx := s.index_dirty
+	mut pending_batch := []domain.Entry{}
+	if dirty_idx {
+		pending_batch = s.index_pending.clone()
+		s.index_pending = []domain.Entry{}
+		s.index_dirty = false
+	}
 	s.scan_mu.unlock()
+	if dirty_idx && s.idx_ready && pending_batch.len > 0 {
+		s.idx.upsert_batch(pending_batch) or {}
+		s.indexed_count = s.idx.entry_count()
+		changed = true
+	}
 	if dirty_stats {
 		s.apply_cached_dir_stats(.left)
 		s.apply_cached_dir_stats(.right)
@@ -1144,6 +1232,51 @@ pub fn (mut s AppState) redo_last_op() {
 	s.status = msg
 }
 
+// start_async_index crawls active roots off the UI thread and queues one WAL batch commit.
+pub fn (mut s AppState) start_async_index() {
+	if s.using_demo {
+		return
+	}
+	roots := [s.left.path, s.right.path]
+	spawn fn (mut st AppState, start_roots []string) {
+		local := fs.new_local_fs()
+		mut visited := map[string]bool{}
+		mut queue := start_roots.clone()
+		mut head := 0
+		mut scanned := 0
+		mut batch := []domain.Entry{cap: 512}
+		sw := time.new_stopwatch()
+		for head < queue.len && scanned < 120 && batch.len < 3000 && sw.elapsed().milliseconds() < 1500 {
+			dir := queue[head]
+			head++
+			if visited[dir] {
+				continue
+			}
+			visited[dir] = true
+			scanned++
+			entries := local.list(dir) or { continue }
+			for e in entries {
+				if e.name in ['node_modules', '.git', 'target', '.dart_tool', '\$RECYCLE.BIN', '\$Recycle.Bin', 'System Volume Information'] {
+					continue
+				}
+				batch << e
+				if batch.len >= 3000 || sw.elapsed().milliseconds() >= 1500 {
+					break
+				}
+				if e.kind == .dir && queue.len - head < 256 {
+					queue << e.path
+				}
+			}
+		}
+		if batch.len > 0 {
+			st.scan_mu.lock()
+			st.index_pending << batch
+			st.index_dirty = true
+			st.scan_mu.unlock()
+		}
+	}(mut s, roots)
+}
+
 pub fn (mut s AppState) rebuild_index() {
 	if !s.idx_ready {
 		s.init_index(':memory:')
@@ -1154,11 +1287,12 @@ pub fn (mut s AppState) rebuild_index() {
 	sw := time.new_stopwatch()
 	mut visited := map[string]bool{}
 	mut queue := [s.left.path, s.right.path]
+	mut head := 0
 	mut scanned := 0
-	mut indexed := 0
-	for queue.len > 0 && scanned < 28 && indexed < 450 && sw.elapsed().milliseconds() < 120 {
-		dir := queue[0]
-		queue.delete(0)
+	mut batch := []domain.Entry{cap: 512}
+	for head < queue.len && scanned < 60 && batch.len < 2000 && sw.elapsed().milliseconds() < 250 {
+		dir := queue[head]
+		head++
 		if visited[dir] {
 			continue
 		}
@@ -1166,27 +1300,26 @@ pub fn (mut s AppState) rebuild_index() {
 		scanned++
 		entries := s.provider.list(dir) or { continue }
 		for e in entries {
-			if e.name in ['node_modules', '.git', 'target', '.dart_tool', '\$RECYCLE.BIN', 'System Volume Information'] {
+			if e.name in ['node_modules', '.git', 'target', '.dart_tool', '\$RECYCLE.BIN', '\$Recycle.Bin', 'System Volume Information'] {
 				continue
 			}
-			tagged := domain.Entry{
+			batch << domain.Entry{
 				...e
 				tags: s.entry_tags(e)
 			}
-			s.idx.upsert(tagged) or { continue }
-			indexed++
-			if indexed >= 450 || sw.elapsed().milliseconds() >= 120 {
+			if batch.len >= 2000 || sw.elapsed().milliseconds() >= 250 {
 				break
 			}
-			if e.kind == .dir && queue.len < 32 {
+			if e.kind == .dir && queue.len - head < 128 {
 				queue << e.path
 			}
 		}
 	}
+	_ = s.idx.upsert_batch(batch) or { 0 }
 	s.indexed_count = s.idx.entry_count()
 	ms := sw.elapsed().milliseconds()
 	mode_lbl := if s.idx.has_fts5 { 'FTS5' } else { 'SQL' }
-	s.status = 'Indexed ${s.indexed_count} entries (${mode_lbl}) in ${ms} ms.'
+	s.status = 'Indexed ${s.indexed_count} entries (${mode_lbl}, batch WAL) in ${ms} ms.'
 }
 
 pub fn (mut s AppState) update_splitter_drag(x f64, y f64, win_w f64, win_h f64) {
@@ -1291,10 +1424,11 @@ pub fn (mut s AppState) run_search(query string) {
 	mut hits := []domain.Entry{}
 	mut visited := map[string]bool{}
 	mut queue := [s.left.path, s.right.path]
+	mut head := 0
 	mut scanned := 0
-	for queue.len > 0 && scanned < 250 && hits.len < 80 {
-		dir := queue[0]
-		queue.delete(0)
+	for head < queue.len && scanned < 250 && hits.len < 80 {
+		dir := queue[head]
+		head++
 		if visited[dir] {
 			continue
 		}
@@ -1306,7 +1440,7 @@ pub fn (mut s AppState) run_search(query string) {
 			if e.name.to_lower().contains(q) || e.extension.contains(q) || q in tags {
 				hits << e
 			}
-			if e.kind == .dir && queue.len < 200 {
+			if e.kind == .dir && queue.len - head < 200 {
 				queue << e.path
 			}
 		}
@@ -1330,13 +1464,21 @@ pub fn (mut s AppState) toggle_plugin(id string) {
 }
 
 pub fn (mut s AppState) refresh_preview() {
-	s.preview_img_path = ''
-	s.preview_img_meta = ''
-	s.preview_ext = ''
 	entry := s.active_pane_ref().selected_entry() or {
+		s.preview_img_path = ''
+		s.preview_img_meta = ''
+		s.preview_ext = ''
+		s.preview_cache_key = ''
 		s.preview_text = 'Select a file or folder to inspect.'
 		return
 	}
+	cache_key := '${entry.path}|${entry.modified}|${entry.size}'
+	if cache_key == s.preview_cache_key {
+		return
+	}
+	s.preview_cache_key = cache_key
+	s.preview_img_path = ''
+	s.preview_img_meta = ''
 	s.preview_ext = entry.extension
 	if entry.kind == .dir {
 		s.preview_text = 'Directory: ${entry.path}\nItems: ${entry.item_count}\nModified: ${entry.formatted_modified()}'

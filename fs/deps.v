@@ -46,9 +46,18 @@ pub fn scan_project_graph_edges(root_path string, entries []domain.Entry) []doma
 
 	mut seen_edge := map[string]bool{}
 	for sf in source_files {
-		raw := os.read_file(sf.path) or { continue }
-		limit := if raw.len < 8192 { raw.len } else { 8192 }
-		text := raw[..limit]
+		// Bounded 8 KB read — never loads multi-MB bundled files into RAM on the UI thread!
+		mut f := os.open(sf.path) or { continue }
+		mut buf := []u8{len: 8192}
+		n := f.read(mut buf) or {
+			f.close()
+			continue
+		}
+		f.close()
+		if n <= 0 {
+			continue
+		}
+		text := buf[..n].bytestr()
 		from_dir := domain.parent_path(sf.path)
 		from_label_path := if from_dir != root_path && from_dir in entry_by_path { from_dir } else { sf.path }
 

@@ -138,15 +138,41 @@ pub fn (l &LocalFS) volumes() []domain.Volume {
 }
 
 pub fn (l &LocalFS) list(path string) ![]domain.Entry {
-	real := os.real_path(path)
-	if !os.is_dir(real) {
-		return error('not a directory: ${path}')
+	mut base := path.replace('\\', '/')
+	if base.len == 2 && base[1] == `:` {
+		base += '/'
 	}
-	names := os.ls(real)!
-	mut entries := []domain.Entry{cap: names.len}
-	for name in names {
-		full := os.join_path(real, name).replace('\\', '/')
-		entries << l.build_entry(full, name)
+	// Trim trailing slash for joins except on drive roots like C:/
+	join_base := if base.len > 3 && base.ends_with('/') { base.trim_right('/') } else { base }
+	items := walk_dir_fast(base)!
+	mut entries := []domain.Entry{cap: items.len}
+	for it in items {
+		full := if join_base.ends_with('/') {
+			'${join_base}${it.name}'
+		} else {
+			'${join_base}/${it.name}'
+		}
+		ext := if it.is_dir { '' } else { domain.file_ext(it.name) }
+		kind := if it.is_link {
+			domain.EntryKind.symlink
+		} else if it.is_dir {
+			domain.EntryKind.dir
+		} else if domain.is_archive_ext(ext) {
+			domain.EntryKind.archive
+		} else {
+			domain.EntryKind.file
+		}
+		entries << domain.Entry{
+			provider_id: l.provider_name
+			path:        full
+			name:        it.name
+			kind:        kind
+			size:        it.size
+			modified:    it.modified
+			created:     it.created
+			extension:   ext
+			hidden:      it.hidden
+		}
 	}
 	return entries
 }

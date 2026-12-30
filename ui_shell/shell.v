@@ -257,14 +257,7 @@ fn build_sidebar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 		bold:        true
 	})
 	y += 18.0
-	mut counts := map[string]int{}
-	for e in state.active_pane_ref().entries {
-		if !state.show_hidden && e.hidden {
-			continue
-		}
-		cat := domain.asset_category(e)
-		counts[cat] = (counts[cat] or { 0 }) + 1
-	}
+	counts := state.active_pane_ref().cached_cat_counts
 	tag_defs := [
 		['dir', 'Folders'],
 		['media', 'Assets / Media'],
@@ -579,20 +572,8 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 						bold:        true
 					})
 					ry += 18.0
-					mut cat_w := map[string]f64{}
-					mut sum_w := 0.0
-					for e in state.active_pane_ref().filtered {
-						c := domain.asset_category(e)
-						wt := if state.active_pane_ref().total_size() > 0 {
-							f64(e.size)
-						} else {
-							1.0
-						}
-						if wt > 0 {
-							cat_w[c] = (cat_w[c] or { 0.0 }) + wt
-							sum_w += wt
-						}
-					}
+					cat_w := state.active_pane_ref().cached_cat_weights
+					sum_w := state.active_pane_ref().cached_cat_wsum
 					bd_cats := ['dir', 'system', 'binary', 'media', 'code', 'archive', 'other']
 					mut bd_slices := []DonutSlice{}
 					for cat in bd_cats {
@@ -602,7 +583,7 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 							}
 						}
 					}
-					tot_sz := state.active_pane_ref().total_size()
+					tot_sz := state.active_pane_ref().cached_total_bytes
 					center_lbl := if tot_sz > 0 {
 						short := domain.format_bytes(tot_sz).replace(' ', '')
 						if short.len > 6 { '${state.active_pane_ref().filtered.len}it' } else { short }
@@ -1258,27 +1239,14 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		}
 	} else if id.starts_with('dock_tile_') {
 		idx := id[10..].int()
-		pane := state.active_pane_ref()
-		mut ranked := pane.filtered.clone()
-		ranked.sort_with_compare(fn (a &domain.Entry, b &domain.Entry) int {
-			if a.size != b.size {
-				return if a.size > b.size { -1 } else { 1 }
-			}
-			return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
-		})
+		ranked := state.active_pane_ref().cached_top_ranked
 		if idx >= 0 && idx < ranked.len {
 			state.select_by_path(ranked[idx].path)
 		}
 	} else if id.starts_with('spatial_tile_') {
 		idx := id[13..].int()
 		pane := state.active_pane_ref()
-		mut ranked := pane.filtered.clone()
-		ranked.sort_with_compare(fn (a &domain.Entry, b &domain.Entry) int {
-			if a.size != b.size {
-				return if a.size > b.size { -1 } else { 1 }
-			}
-			return if a.name.to_lower() < b.name.to_lower() { -1 } else { 1 }
-		})
+		ranked := pane.cached_top_ranked
 		if idx >= 0 && idx < ranked.len {
 			target := ranked[idx]
 			if target.path == pane.selected_path && target.kind == .dir {
@@ -1333,14 +1301,25 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 }
 
 // handle_scroll responds to mouse-wheel scroll events inside either pane viewport.
+// Properly scales row index for List vs Grid view modes on large folders.
 pub fn handle_scroll(mut state app.AppState, id string) {
 	if id == 'left_scroll' || id == 'right_scroll' {
 		offset := ui.scroll_offset(id)
-		row_idx := int(math.max(0.0, offset / 26.0))
-		if id == 'left_scroll' {
-			state.left.scroll_offset = math.min(row_idx, math.max(0, state.left.filtered.len - 1))
+		mut pane := if id == 'left_scroll' { &state.left } else { &state.right }
+		if pane.view_mode == .grid {
+			win := ui.bounds()
+			side_w := math.max(150.0, math.min(360.0, state.side_w))
+			insp_w := math.max(220.0, math.min(460.0, state.insp_w))
+			center_w := math.max(400.0, math.max(960.0, win.width) - side_w - insp_w - 28.0)
+			split := math.max(0.25, math.min(0.75, state.pane_split))
+			pw := if id == 'left_scroll' { (center_w - 7.0) * split } else { (center_w - 7.0) * (1.0 - split) }
+			cols := math.max(2, int((pw - 8.0) / 106.0))
+			row_idx := int(math.max(0.0, offset / 102.0))
+			pane.scroll_offset = math.min(row_idx * cols, math.max(0, pane.filtered.len - 1))
 		} else {
-			state.right.scroll_offset = math.min(row_idx, math.max(0, state.right.filtered.len - 1))
+			row_h := if state.density == .compact { 26.0 } else { 33.0 }
+			row_idx := int(math.max(0.0, offset / row_h))
+			pane.scroll_offset = math.min(row_idx, math.max(0, pane.filtered.len - 1))
 		}
 		ui.request_refresh()
 	}

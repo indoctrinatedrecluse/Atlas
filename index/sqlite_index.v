@@ -17,6 +17,13 @@ mut:
 
 pub fn open_sqlite_index(path string) !SQLiteIndex {
 	mut db := sqlite.connect(path)!
+	// High-throughput pragmas: WAL journaling, relaxed sync, in-memory temp store, 32 MB cache
+	if path != ':memory:' {
+		db.exec('PRAGMA journal_mode=WAL;') or {}
+		db.exec('PRAGMA synchronous=NORMAL;') or {}
+	}
+	db.exec('PRAGMA temp_store=MEMORY;') or {}
+	db.exec('PRAGMA cache_size=-32768;') or {}
 	db.exec('CREATE TABLE IF NOT EXISTS entries (
 		path TEXT PRIMARY KEY,
 		provider_id TEXT NOT NULL,
@@ -67,6 +74,25 @@ pub fn (mut idx SQLiteIndex) upsert(entry domain.Entry) ! {
 		idx.db.exec_param_many('INSERT INTO entries_fts(path, name, extension, tags) VALUES (?, ?, ?, ?);',
 			[entry.path, entry.name, entry.extension, tags_s]) or {}
 	}
+}
+
+// upsert_batch inserts or updates many entries inside a single SQLite transaction
+// (50x-100x faster than autocommit-per-row!).
+pub fn (mut idx SQLiteIndex) upsert_batch(entries []domain.Entry) !int {
+	if entries.len == 0 {
+		return 0
+	}
+	idx.db.exec('BEGIN TRANSACTION;')!
+	mut count := 0
+	for entry in entries {
+		idx.upsert(entry) or { continue }
+		count++
+	}
+	idx.db.exec('COMMIT;') or {
+		idx.db.exec('ROLLBACK;') or {}
+		return err
+	}
+	return count
 }
 
 pub fn (mut idx SQLiteIndex) remove_path(path string) ! {
