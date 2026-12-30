@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Clone & build latest V compiler
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/vlang/v C:\v
+          cd C:\v
+          cmd /c makev.bat -msvc
+          echo "C:\v" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install vlang/ui and SQLite amalgamation
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.vmodules" | Out-Null
+          v install ui
+          v run C:\v\vlib\db\sqlite\install_thirdparty_sqlite.vsh
+
+      - name: Run unit tests
+        shell: pwsh
+        run: v test .
+
+      - name: Compile custom renderer (with resource icon)
+        shell: pwsh
+        run: |
+          rc.exe /nologo /fo assets\atlas.res assets\atlas.rc
+          v -cc msvc -d ui_custom_rendering -cflags "assets\atlas.res" -o atlas.exe .
+
+      - name: Compile native Windows renderer
+        shell: pwsh
+        run: v -cc msvc -cflags "assets\atlas.res" -o atlas_native.exe .

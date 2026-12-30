@@ -1,0 +1,11 @@
+{
+  "id": "atlas.sample_disk_report",
+  "name": "Disk Report Generator",
+  "version": "0.1.0",
+  "api_version": "1.0",
+  "description": "Sample out-of-process JSON-RPC plugin manifest demonstrating capability-scoped permissions.",
+  "runtime": "Out-of-process JSON-RPC",
+  "permissions": ["fs:read", "metadata", "ui:command"],
+  "capabilities": ["report_export"],
+  "entrypoint": "disk_report_plugin.exe"
+}

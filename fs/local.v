@@ -1,0 +1,312 @@
+module fs
+
+import os
+import crypto.sha256
+import domain
+
+#include <windows.h>
+
+struct AtlasShFileOpW {
+	hwnd                     voidptr
+	w_func                   u32
+	p_from                   voidptr
+	p_to                     voidptr
+	f_flags                  u16
+	f_any_operations_aborted int
+	h_name_mappings          voidptr
+	lpsz_progress_title      voidptr
+}
+
+type FnSHFileOperationW = fn (lpFileOp voidptr) int
+
+fn C.GetDiskFreeSpaceExW(lpDirectoryName &u16, lpFreeBytesAvailable &u64, lpTotalNumberOfBytes &u64, lpTotalNumberOfFreeBytes &u64) int
+fn C.LoadLibraryA(name &char) voidptr
+fn C.GetProcAddress(handle voidptr, procname &u8) voidptr
+
+const fo_delete = u32(0x0003)
+const fof_silent = u16(0x0004)
+const fof_noconfirmation = u16(0x0010)
+const fof_allowundo = u16(0x0040)
+const fof_noerrorui = u16(0x0400)
+
+fn win_drive_space(root string) (i64, i64) {
+	$if windows {
+		wpath := root.to_wide()
+		mut avail_b := u64(0)
+		mut total_b := u64(0)
+		mut free_b := u64(0)
+		ok := C.GetDiskFreeSpaceExW(wpath, &avail_b, &total_b, &free_b)
+		if ok != 0 {
+			return i64(total_b), i64(free_b)
+		}
+	}
+	return i64(0), i64(0)
+}
+
+// move_to_recycle_bin sends a local path to the Windows Recycle Bin using SHFileOperationW.
+pub fn move_to_recycle_bin(path string) ! {
+	$if windows {
+		shell32 := C.LoadLibraryA(c'shell32.dll')
+		if shell32 == unsafe { nil } {
+			return error('failed to load shell32.dll')
+		}
+		ptr := C.GetProcAddress(shell32, c'SHFileOperationW')
+		if ptr == unsafe { nil } {
+			return error('SHFileOperationW not available')
+		}
+		op_fn := unsafe { FnSHFileOperationW(ptr) }
+		// SHFileOperationW requires a double-null-terminated UTF-16 path string.
+		win_path := path.replace('/', '\\')
+		mut wbuf := []u16{cap: win_path.len + 2}
+		for ch in win_path.runes() {
+			wbuf << u16(ch)
+		}
+		wbuf << u16(0)
+		wbuf << u16(0)
+		mut op := AtlasShFileOpW{
+			w_func:  fo_delete
+			p_from:  unsafe { voidptr(&wbuf[0]) }
+			f_flags: fof_allowundo | fof_noconfirmation | fof_silent | fof_noerrorui
+		}
+		res := op_fn(voidptr(&op))
+		if res != 0 {
+			return error('SHFileOperationW recycle failed (code ${res})')
+		}
+		if op.f_any_operations_aborted != 0 {
+			return error('recycle bin operation aborted')
+		}
+		return
+	} $else {
+		return error('recycle bin not implemented on this platform')
+	}
+}
+
+// LocalFS is ATLAS's real local filesystem provider (Windows + POSIX).
+// Expensive work (deep dir sizes, hashing) is intentionally opt-in and
+// never runs automatically during directory enumeration (§7.2, §9).
+pub struct LocalFS {
+pub:
+	provider_name string = 'local'
+pub mut:
+	use_trash bool = true
+}
+
+pub fn new_local_fs() &LocalFS {
+	return &LocalFS{}
+}
+
+pub fn (l &LocalFS) id() string {
+	return l.provider_name
+}
+
+pub fn (l &LocalFS) capabilities() domain.Capabilities {
+	return domain.Capabilities{
+		can_write:      true
+		can_watch:      true // lightweight reconciliation watcher active
+		can_trash:      $if windows { true } $else { false }
+		atomic_rename:  true
+		case_sensitive: $if linux { true } $else { false }
+	}
+}
+
+pub fn (l &LocalFS) volumes() []domain.Volume {
+	mut out := []domain.Volume{}
+	$if windows {
+		for code := u8(`A`); code <= u8(`Z`); code++ {
+			root := '${rune(code)}:/'
+			if os.exists(root) {
+				total, free := win_drive_space(root)
+				out << domain.Volume{
+					id:          'vol_${rune(code)}'
+					label:       'Local Disk (${rune(code)}:)'
+					mount_path:  root
+					total_bytes: total
+					free_bytes:  free
+					fs_type:     'NTFS'
+				}
+			}
+		}
+	} $else {
+		out << domain.Volume{
+			id:         'vol_root'
+			label:      'Root (/)'
+			mount_path: '/'
+			fs_type:    'POSIX'
+		}
+	}
+	return out
+}
+
+pub fn (l &LocalFS) list(path string) ![]domain.Entry {
+	real := os.real_path(path)
+	if !os.is_dir(real) {
+		return error('not a directory: ${path}')
+	}
+	names := os.ls(real)!
+	mut entries := []domain.Entry{cap: names.len}
+	for name in names {
+		full := os.join_path(real, name).replace('\\', '/')
+		entries << l.build_entry(full, name)
+	}
+	return entries
+}
+
+pub fn (l &LocalFS) stat(path string) !domain.Entry {
+	if !os.exists(path) && !os.is_link(path) {
+		return error('path does not exist: ${path}')
+	}
+	normalized := path.replace('\\', '/')
+	return l.build_entry(normalized, os.file_name(normalized))
+}
+
+fn (l &LocalFS) build_entry(full string, name string) domain.Entry {
+	is_link := os.is_link(full)
+	is_dir := !is_link && os.is_dir(full)
+	ext := if is_dir { '' } else { domain.file_ext(name) }
+	kind := if is_link {
+		domain.EntryKind.symlink
+	} else if is_dir {
+		domain.EntryKind.dir
+	} else if domain.is_archive_ext(ext) {
+		domain.EntryKind.archive
+	} else {
+		domain.EntryKind.file
+	}
+	size := if is_dir { i64(0) } else { i64(os.file_size(full)) }
+	modified := os.file_last_mod_unix(full)
+	mut target := ''
+	if is_link {
+		target = os.real_path(full).replace('\\', '/')
+	}
+	return domain.Entry{
+		provider_id: l.provider_name
+		path:        full
+		name:        name
+		kind:        kind
+		size:        size
+		modified:    modified
+		created:     modified
+		extension:   ext
+		target:      target
+		hidden:      name.starts_with('.')
+	}
+}
+
+pub fn (l &LocalFS) exists(path string) bool {
+	return os.exists(path) || os.is_link(path)
+}
+
+pub fn (l &LocalFS) read_bytes(path string, max_bytes int) ![]u8 {
+	if os.is_dir(path) {
+		return error('cannot read directory bytes: ${path}')
+	}
+	mut f := os.open(path)!
+	defer { f.close() }
+	limit := if max_bytes > 0 { max_bytes } else { 65536 }
+	mut buf := []u8{len: limit}
+	n := f.read(mut buf) or {
+		if err is os.Eof {
+			return []u8{}
+		}
+		return err
+	}
+	return buf[..n].clone()
+}
+
+pub fn (mut l LocalFS) mkdir(path string) ! {
+	os.mkdir_all(path)!
+}
+
+// write_bytes writes via a sibling temporary file and atomically renames into place (§7.2).
+pub fn (mut l LocalFS) write_bytes(path string, data []u8) ! {
+	dir := os.dir(path)
+	if !os.is_dir(dir) {
+		os.mkdir_all(dir)!
+	}
+	tmp_path := '${path}.atlas_tmp_${os.getpid()}'
+	os.write_file_array(tmp_path, data)!
+	os.mv(tmp_path, path) or {
+		os.rm(tmp_path) or {}
+		return err
+	}
+}
+
+pub fn (mut l LocalFS) rename(old_path string, new_path string) ! {
+	os.mv(old_path, new_path)!
+}
+
+// remove sends items to the Windows Recycle Bin when use_trash is true,
+// and never follows symlinks blindly during recursive deletion (§7.2).
+pub fn (mut l LocalFS) remove(path string, recursive bool) ! {
+	if os.is_link(path) {
+		os.rm(path)!
+		return
+	}
+	$if windows {
+		if l.use_trash {
+			move_to_recycle_bin(path)!
+			return
+		}
+	}
+	if os.is_dir(path) {
+		if recursive {
+			os.rmdir_all(path)!
+		} else {
+			os.rmdir(path)!
+		}
+		return
+	}
+	os.rm(path)!
+}
+
+// copy_file copies to a temporary sibling file, verifies SHA-256 checksum, then renames (§7.2).
+pub fn (mut l LocalFS) copy_file(src string, dst string) ! {
+	if os.is_link(src) {
+		return error('refusing to blindly copy symlink: ${src}')
+	}
+	if os.is_dir(src) {
+		return error('use operation planner for recursive directory copy: ${src}')
+	}
+	dst_dir := os.dir(dst)
+	if !os.is_dir(dst_dir) {
+		os.mkdir_all(dst_dir)!
+	}
+	tmp_path := '${dst}.atlas_tmp_${os.getpid()}'
+	os.cp(src, tmp_path)!
+	src_hash := file_sha256(src) or {
+		os.rm(tmp_path) or {}
+		return err
+	}
+	dst_hash := file_sha256(tmp_path) or {
+		os.rm(tmp_path) or {}
+		return err
+	}
+	if src_hash != dst_hash {
+		os.rm(tmp_path) or {}
+		return error('post-copy SHA-256 mismatch for ${dst}')
+	}
+	os.mv(tmp_path, dst) or {
+		os.rm(tmp_path) or {}
+		return err
+	}
+}
+
+pub fn file_sha256(path string) !string {
+	mut f := os.open(path)!
+	defer { f.close() }
+	mut h := sha256.new()
+	mut buf := []u8{len: 65536}
+	for {
+		n := f.read(mut buf) or {
+			if err is os.Eof {
+				break
+			}
+			return err
+		}
+		if n == 0 {
+			break
+		}
+		h.write(buf[..n])!
+	}
+	return h.sum([]).hex()
+}

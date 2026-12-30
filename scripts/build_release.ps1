@@ -1,0 +1,123 @@
+﻿param(
+  [string]$Version = "0.1.0",
+  [string]$RepoSlug = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $PSScriptRoot
+$dist = Join-Path $root "dist"
+$assets = Join-Path $root "assets"
+$installerScript = Join-Path $root "installer\atlas.iss"
+$vcvars = "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+
+# Clean & recreate dist/
+if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+Write-Host "=== 1. Compiling Windows icon & version resource (atlas.res) ===" -ForegroundColor Cyan
+if ((Test-Path $vcvars) -and (Test-Path "$assets\atlas.rc")) {
+  cmd /c "call `"$vcvars`" && rc.exe /nologo /fo `"$assets\atlas.res`" `"$assets\atlas.rc`""
+  if ($LASTEXITCODE -ne 0) { throw "rc.exe failed!" }
+}
+
+Write-Host "=== 2. Running unit tests ===" -ForegroundColor Cyan
+Push-Location $root
+$vExe = if (Get-Command v -ErrorAction SilentlyContinue) { "v" } else { "C:\v\v.exe" }
+& $vExe test .
+if ($LASTEXITCODE -ne 0) { throw "Tests failed!" }
+
+Write-Host "=== 3. Building release executables (v$Version) ===" -ForegroundColor Yellow
+$haveRes = (Test-Path "$assets\atlas.res") -and (Test-Path $vcvars)
+if ($haveRes) {
+  cmd /c "call `"$vcvars`" && `"$vExe`" -cc msvc -prod -d ui_custom_rendering -cflags `"$assets\atlas.res`" -o `"$dist\atlas.exe`" ."
+  if ($LASTEXITCODE -ne 0) { throw "Custom MSVC build failed!" }
+
+  cmd /c "call `"$vcvars`" && `"$vExe`" -cc msvc -prod -cflags `"$assets\atlas.res`" -o `"$dist\atlas_native.exe`" ."
+  if ($LASTEXITCODE -ne 0) { throw "Native MSVC build failed!" }
+} else {
+  & $vExe -prod -d ui_custom_rendering -o "$dist\atlas.exe" .
+  if ($LASTEXITCODE -ne 0) { throw "Custom build failed!" }
+
+  & $vExe -prod -o "$dist\atlas_native.exe" .
+  if ($LASTEXITCODE -ne 0) { throw "Native build failed!" }
+}
+
+# Copy runtime assets next to binaries
+$distAssets = Join-Path $dist "assets"
+New-Item -ItemType Directory -Force -Path $distAssets | Out-Null
+Copy-Item "$assets\cyber_bg.jpg" $distAssets -Force
+Copy-Item "$assets\atlas_icon.png" $distAssets -Force
+Copy-Item "$assets\atlas.ico" $distAssets -Force
+
+@"
+ATLAS Next-Generation File Manager — v$Version
+==============================================
+Built: $(Get-Date -Format "yyyy-MM-dd HH:mm")
+Compiler: $(& $vExe version)
+
+Binaries:
+  atlas.exe         Custom gg/Sokol cyberpunk renderer (recommended)
+  atlas_native.exe  Native Windows controls renderer
+  assets\atlas.ico  Multi-resolution icon (16..256)
+
+Launch on your real drives:
+  .\atlas.exe
+Launch in seeded demo sandbox:
+  .\atlas.exe --demo
+"@ | Out-File -Encoding utf8 (Join-Path $dist "RELEASE.txt")
+
+Write-Host "=== 4. Packaging Portable ZIP ===" -ForegroundColor Cyan
+$portableName = "ATLAS-$Version-windows-x64-portable.zip"
+$portablePath = Join-Path $dist $portableName
+$portableStage = Join-Path $dist "_portable_stage"
+New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+Copy-Item "$dist\atlas.exe", "$dist\atlas_native.exe", "$dist\RELEASE.txt" $portableStage -Force
+Copy-Item $distAssets (Join-Path $portableStage "assets") -Recurse -Force
+Compress-Archive -Path "$portableStage\*" -DestinationPath $portablePath -Force
+Remove-Item -Recurse -Force $portableStage
+
+Write-Host "=== 5. Building Setup Installer (Inno Setup) ===" -ForegroundColor Cyan
+$iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) {
+  $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+  if ($cmd) { $iscc = $cmd.Source }
+}
+$setupName = "ATLAS-$Version-windows-x64-setup.exe"
+$setupPath = Join-Path $dist $setupName
+if ($iscc -and (Test-Path $installerScript)) {
+  $repoUrl = if ($RepoSlug) { "https://github.com/$RepoSlug" } else { "https://github.com/OWNER/ATLAS" }
+  & $iscc "/DMyAppVersion=$Version" "/DMyAppURL=$repoUrl" "/DSourceDistDir=$dist" $installerScript
+  if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed!" }
+} else {
+  Write-Warning "ISCC.exe (Inno Setup 6) not found — skipping setup.exe locally (built automatically in GitHub Actions release workflow)."
+}
+
+Write-Host "=== 6. Generating SHA256SUMS.txt & version.json ===" -ForegroundColor Cyan
+$artifacts = @("atlas.exe", "atlas_native.exe", $portableName)
+if (Test-Path $setupPath) { $artifacts += $setupName }
+
+$hashMap = @{}
+$lines = foreach ($name in $artifacts) {
+  $h = (Get-FileHash (Join-Path $dist $name) -Algorithm SHA256).Hash.ToLower()
+  $hashMap[$name] = $h
+  "$h  $name"
+}
+$lines | Out-File -Encoding utf8 (Join-Path $dist "SHA256SUMS.txt")
+
+$tag = "v$Version"
+$baseUrl = if ($RepoSlug) { "https://github.com/$RepoSlug/releases/download/$tag" } else { "" }
+$manifest = [ordered]@{
+  version         = $Version
+  tag             = $tag
+  setup_url       = if ($baseUrl -and (Test-Path $setupPath)) { "$baseUrl/$setupName" } else { "" }
+  setup_sha256    = if ($hashMap.ContainsKey($setupName)) { $hashMap[$setupName] } else { "" }
+  portable_url    = if ($baseUrl) { "$baseUrl/$portableName" } else { "" }
+  portable_sha256 = $hashMap[$portableName]
+  release_notes   = "ATLAS $tag release — portable ZIP and Windows Setup installer."
+}
+$manifest | ConvertTo-Json -Depth 3 | Out-File -Encoding utf8 (Join-Path $dist "version.json")
+
+Pop-Location
+Write-Host "Release artifacts ready in $dist" -ForegroundColor Green
+Get-ChildItem $dist | Where-Object { -not $_.PSIsContainer } | Select-Object Name, Length | Format-Table -AutoSize

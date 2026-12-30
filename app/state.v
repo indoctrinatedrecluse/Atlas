@@ -1,0 +1,1216 @@
+module app
+
+import os
+import sync
+import time
+import domain
+import fs
+import index
+import ops
+import plugins
+
+pub enum ModalKind {
+	none
+	new_folder
+	rename
+	add_tag
+	command_palette
+}
+
+pub struct PaletteCommand {
+pub:
+	id       string
+	title    string
+	shortcut string
+	group    string
+}
+
+pub struct WorkspaceTab {
+pub mut:
+	title      string
+	left_path  string
+	right_path string
+}
+
+pub struct PaneState {
+pub mut:
+	path          string
+	entries       []domain.Entry
+	filtered      []domain.Entry
+	selected_idx  int
+	selected_path string
+	scroll_offset int // first visible row / card index (virtualized window)
+	sort_field    domain.SortField = .name
+	sort_dir      domain.SortDir   = .asc
+	view_mode     domain.ViewMode  = .list
+	filter_text   string
+	history       []string
+	history_pos   int = -1
+	error_msg     string
+}
+
+pub fn (p &PaneState) selected_entry() ?domain.Entry {
+	if p.selected_idx >= 0 && p.selected_idx < p.filtered.len {
+		return p.filtered[p.selected_idx]
+	}
+	return none
+}
+
+pub fn (p &PaneState) total_size() i64 {
+	mut total := i64(0)
+	for e in p.entries {
+		total += e.size
+	}
+	return total
+}
+
+@[heap]
+pub struct AppState {
+pub mut:
+	provider         domain.FileSystemProvider
+	using_demo       bool = true
+	mode             domain.AppMode = .browser
+	active_pane      domain.PaneSide = .left
+	left             PaneState
+	right            PaneState
+	tabs             []WorkspaceTab
+	active_tab_idx   int
+	inspector_tab    domain.InspectorTab = .inspector
+	density          domain.ViewDensity  = .compact
+	show_bottom_dock bool = true
+	show_hidden      bool
+	reduced_effects  bool
+	high_contrast    bool
+	active_tag       string // '' = all categories; 'dir'/'media'/'code'/'archive'/'link' filters pane
+	custom_tags      map[string][]string
+	search_query     string
+	search_results   []domain.Entry
+	saved_searches   []string
+	dup_summary      string
+	dup_groups       []ops.DuplicateGroup
+	graph_edges      []domain.GraphEdge
+	archive_summary  string
+	rclone_status    fs.RcloneStatus
+	scan_mu          sync.Mutex
+	dir_stats_cache  map[string]fs.DirStats
+	stats_dirty      bool
+	scanning_active  bool
+	engine           ops.OperationEngine
+	telemetry        fs.SystemTelemetry
+	watcher          fs.DirWatcher
+	idx              index.SQLiteIndex
+	idx_ready        bool
+	indexed_count    int
+	use_trash        bool = true
+	volumes          []domain.Volume
+	bookmarks        []domain.Bookmark
+	plugins          []domain.PluginManifest
+	preview_text     string
+	preview_hash     string
+	preview_img_path string
+	backdrop_path    string
+	icon_path        string
+	status           string = 'ATLAS online — Demo MemoryFS active · Ctrl+K for Command Palette.'
+	modal            ModalKind
+	modal_input      string
+	palette_query    string
+}
+
+pub fn new_demo_state() &AppState {
+	mem := fs.new_demo_memory_fs()
+	mut state := &AppState{
+		provider:    mem
+		using_demo:  true
+		engine:      ops.new_engine()
+		telemetry:   fs.new_telemetry()
+		watcher:     fs.new_watcher()
+		volumes:     mem.volumes()
+		custom_tags: map[string][]string{}
+		bookmarks:   [
+			domain.Bookmark{ label: 'ATLAS Project', path: 'D:/Dev/Projects/ATLAS', tag: 'code' },
+			domain.Bookmark{ label: 'Textures PBR', path: 'E:/Assets/Textures', tag: 'media' },
+			domain.Bookmark{ label: 'Downloads', path: 'C:/Users/RECLUSE/Downloads', tag: 'archive' },
+			domain.Bookmark{ label: 'Dev Root', path: 'D:/Dev', tag: 'dir' },
+		]
+		tabs:        [
+			WorkspaceTab{ title: 'ATLAS', left_path: 'D:/Dev/Projects/ATLAS', right_path: 'E:/Assets/Textures' },
+			WorkspaceTab{ title: 'Home', left_path: 'C:/Users/RECLUSE/Downloads', right_path: 'D:/Dev' },
+			WorkspaceTab{ title: 'Assets', left_path: 'E:/Assets/Textures', right_path: 'D:/Dev/Projects/ATLAS' },
+		]
+	}
+	state.seed_demo_jobs()
+	state.navigate(.left, 'D:/Dev/Projects/ATLAS', true)
+	state.navigate(.right, 'E:/Assets/Textures', true)
+	state.left.view_mode = .grid
+	state.right.view_mode = .grid
+	state.backdrop_path = resolve_backdrop()
+	state.icon_path = resolve_asset('atlas_icon.png')
+	state.archive_summary = fs.archive_tool_summary()
+	state.rclone_status = fs.probe_rclone()
+	state.init_index(':memory:')
+	state.rebuild_index()
+	state.plugins = fs.probe_system_capabilities(state.idx.has_fts5)
+	state.plugins << plugins.load_manifests('plugins/manifests')
+	state.refresh_graph_edges()
+	state.refresh_preview()
+	return state
+}
+
+pub fn new_local_state() &AppState {
+	local := fs.new_local_fs()
+	start := os.getwd().replace('\\', '/')
+	parent := domain.parent_path(start)
+	home := os.home_dir().replace('\\', '/')
+	mut state := &AppState{
+		provider:    local
+		using_demo:  false
+		engine:      ops.new_engine()
+		telemetry:   fs.new_telemetry()
+		watcher:     fs.new_watcher()
+		volumes:     local.volumes()
+		custom_tags: map[string][]string{}
+		bookmarks:   [
+			domain.Bookmark{ label: 'Workspace', path: start, tag: 'code' },
+			domain.Bookmark{ label: 'Parent Dir', path: parent, tag: 'dir' },
+			domain.Bookmark{ label: 'User Home', path: home, tag: 'media' },
+		]
+		tabs:        [
+			WorkspaceTab{ title: os.file_name(start), left_path: start, right_path: parent },
+			WorkspaceTab{ title: 'Home', left_path: home, right_path: start },
+		]
+		status:      'ATLAS online — LocalFS live disk active · Ctrl+K for Command Palette.'
+	}
+	state.navigate(.left, start, true)
+	state.navigate(.right, parent, true)
+	state.left.view_mode = .grid
+	state.right.view_mode = .grid
+	state.apply_persisted_config()
+	state.backdrop_path = resolve_backdrop()
+	state.icon_path = resolve_asset('atlas_icon.png')
+	state.archive_summary = fs.archive_tool_summary()
+	state.rclone_status = fs.probe_rclone()
+	db_dir := os.join_path(os.getwd(), '.atlas')
+	os.mkdir_all(db_dir) or {}
+	state.init_index(os.join_path(db_dir, 'atlas.db'))
+	state.plugins = fs.probe_system_capabilities(state.idx.has_fts5)
+	state.plugins << plugins.load_manifests('plugins/manifests')
+	state.refresh_graph_edges()
+	state.rebuild_index()
+	state.start_async_dir_scan(.left)
+	state.refresh_preview()
+	return state
+}
+
+pub fn palette_commands(state &AppState) []PaletteCommand {
+	all := [
+		PaletteCommand{ id: 'cmd_mode_browser', title: 'Switch to Browser mode (dual-pane)', shortcut: 'Ctrl+1', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mode_spatial', title: 'Switch to Spatial treemap view', shortcut: 'Ctrl+2', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mode_graph', title: 'Switch to Graph relationship canvas', shortcut: 'Ctrl+3', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mode_search', title: 'Switch to Search & Discovery', shortcut: 'Ctrl+4', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mode_operations', title: 'Switch to Operations Centre', shortcut: 'Ctrl+5', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mode_plugins', title: 'Switch to Plugins & Extensions', shortcut: 'Ctrl+6', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_new_tab', title: 'Open new workspace tab', shortcut: 'Ctrl+T', group: 'TAB' },
+		PaletteCommand{ id: 'cmd_toggle_view', title: 'Toggle Grid / List view in active pane', shortcut: 'Ctrl+G', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_pin_dir', title: 'Pin active folder to Workspaces', shortcut: '', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_new_folder', title: 'New folder in active pane', shortcut: 'F7', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_rename', title: 'Rename selected item', shortcut: 'F2', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_add_tag', title: 'Add tag to selected item', shortcut: '', group: 'INFO' },
+		PaletteCommand{ id: 'cmd_copy', title: 'Queue copy to opposite pane', shortcut: 'F5', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_move', title: 'Queue move to opposite pane', shortcut: 'F6', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_delete', title: 'Queue delete selected item', shortcut: 'F8', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_run_queue', title: 'Run all pending queued operations (async)', shortcut: '', group: 'OPS' },
+		PaletteCommand{ id: 'cmd_undo', title: 'Undo last reversible operation', shortcut: 'Ctrl+Z', group: 'OPS' },
+		PaletteCommand{ id: 'cmd_redo', title: 'Redo last undone operation', shortcut: 'Ctrl+Y', group: 'OPS' },
+		PaletteCommand{ id: 'cmd_toggle_provider', title: 'Toggle Demo MemoryFS / Live LocalFS', shortcut: '', group: 'SYS' },
+		PaletteCommand{ id: 'cmd_toggle_hidden', title: 'Toggle hidden dotfiles', shortcut: 'Ctrl+H', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_toggle_dock', title: 'Toggle bottom Storage/Spatial/Graph dock', shortcut: '', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_toggle_effects', title: 'Toggle reduced effects (glow/shadows)', shortcut: '', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_toggle_contrast', title: 'Toggle Neon Graphite / High-Contrast', shortcut: '', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_hash', title: 'Compute SHA-256 hash of selected file', shortcut: '', group: 'INFO' },
+		PaletteCommand{ id: 'cmd_index_now', title: 'Index active folders into SQLite + FTS5', shortcut: '', group: 'SRCH' },
+		PaletteCommand{ id: 'cmd_find_dups', title: 'Scan active pane for duplicate files (SHA-256)', shortcut: '', group: 'SRCH' },
+		PaletteCommand{ id: 'cmd_open_term', title: 'Open Windows Terminal / PowerShell here', shortcut: '', group: 'SYS' },
+		PaletteCommand{ id: 'cmd_bench_10k', title: 'Run 10K-row MemoryFS virtualization benchmark', shortcut: '', group: 'PERF' },
+		PaletteCommand{ id: 'cmd_toggle_trash', title: 'Toggle Recycle Bin vs Permanent delete', shortcut: '', group: 'SAFE' },
+		PaletteCommand{ id: 'cmd_check_update', title: 'Check for ATLAS updates (SHA-256 verified)', shortcut: '', group: 'SYS' },
+		PaletteCommand{ id: 'cmd_refresh', title: 'Refresh both panes', shortcut: 'Ctrl+R', group: 'SYS' },
+	]
+	q := state.palette_query.trim_space().to_lower()
+	if q.len == 0 {
+		return all
+	}
+	return all.filter(it.title.to_lower().contains(q) || it.group.to_lower().contains(q) || it.shortcut.to_lower().contains(q))
+}
+
+fn resolve_asset(filename string) string {
+	candidates := [
+		os.join_path(os.getwd(), 'assets', filename),
+		os.join_path(os.dir(os.executable()), 'assets', filename),
+	]
+	for c in candidates {
+		if os.exists(c) {
+			return c.replace('\\', '/')
+		}
+	}
+	return ''
+}
+
+fn resolve_backdrop() string {
+	return resolve_asset('cyber_bg.jpg')
+}
+
+fn (mut s AppState) seed_demo_jobs() {
+	s.engine.enqueue(.copy, 'E:/Assets/Textures/atlas_bg.exr', 'D:/Dev/Projects/ATLAS/assets/atlas_bg.exr', .skip)
+	s.engine.enqueue(.copy, 'D:/Dev/Projects/ATLAS/README.md', 'D:/Dev/Projects/ATLAS/docs/README.md', .skip)
+	s.engine.run_next(mut s.provider)
+}
+
+pub fn (mut s AppState) sync_active_tab() {
+	if s.active_tab_idx >= 0 && s.active_tab_idx < s.tabs.len {
+		s.tabs[s.active_tab_idx].left_path = s.left.path
+		s.tabs[s.active_tab_idx].right_path = s.right.path
+		p := s.active_pane_ref().path
+		name := p.all_after_last('/')
+		if name.len > 0 {
+			s.tabs[s.active_tab_idx].title = name
+		}
+	}
+}
+
+pub fn (mut s AppState) new_tab() {
+	s.sync_active_tab()
+	title := s.active_pane_ref().path.all_after_last('/')
+	s.tabs << WorkspaceTab{
+		title:      if title.len > 0 { title } else { 'Root' }
+		left_path:  s.left.path
+		right_path: s.right.path
+	}
+	s.active_tab_idx = s.tabs.len - 1
+	s.status = 'Opened new workspace tab (${s.tabs.len} open).'
+}
+
+pub fn (mut s AppState) switch_tab(idx int) {
+	if idx < 0 || idx >= s.tabs.len || idx == s.active_tab_idx {
+		return
+	}
+	s.sync_active_tab()
+	s.active_tab_idx = idx
+	t := s.tabs[idx]
+	s.navigate(.left, t.left_path, false)
+	s.navigate(.right, t.right_path, false)
+	s.status = 'Tab: ${t.title}'
+}
+
+pub fn (mut s AppState) close_tab(idx int) {
+	if s.tabs.len <= 1 || idx < 0 || idx >= s.tabs.len {
+		return
+	}
+	s.tabs.delete(idx)
+	if s.active_tab_idx >= s.tabs.len {
+		s.active_tab_idx = s.tabs.len - 1
+	}
+	t := s.tabs[s.active_tab_idx]
+	s.navigate(.left, t.left_path, false)
+	s.navigate(.right, t.right_path, false)
+}
+
+pub fn (mut s AppState) pin_current_dir(side domain.PaneSide) {
+	p := if side == .left { s.left.path } else { s.right.path }
+	for bm in s.bookmarks {
+		if bm.path == p {
+			s.status = '${bm.label} is already pinned.'
+			return
+		}
+	}
+	label := p.all_after_last('/')
+	s.bookmarks << domain.Bookmark{
+		label: if label.len > 0 { label } else { p }
+		path:  p
+		tag:   'dir'
+	}
+	s.status = 'Pinned "${label}" to Workspaces.'
+}
+
+pub fn (mut s AppState) toggle_view_mode(side domain.PaneSide) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	pane.view_mode = if pane.view_mode == .list { .grid } else { .list }
+	pane.scroll_offset = 0
+	s.status = 'View mode: ${if pane.view_mode == .grid { 'GRID' } else { 'LIST' }}'
+}
+
+pub fn (mut s AppState) set_tag_filter(cat string) {
+	s.active_tag = if s.active_tag == cat { '' } else { cat }
+	s.apply_filter(.left)
+	s.apply_filter(.right)
+	s.status = if s.active_tag.len == 0 {
+		'Showing all categories.'
+	} else {
+		'Filtered by tag: ${s.active_tag.to_upper()}'
+	}
+}
+
+pub fn (s &AppState) entry_tags(e domain.Entry) []string {
+	mut out := e.tags.clone()
+	if extra := s.custom_tags[e.path] {
+		for t in extra {
+			if t !in out {
+				out << t
+			}
+		}
+	}
+	return out
+}
+
+pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
+	if s.using_demo == use_demo {
+		return
+	}
+	s.active_tag = ''
+	if use_demo {
+		mem := fs.new_demo_memory_fs()
+		s.provider = mem
+		s.using_demo = true
+		s.volumes = mem.volumes()
+		s.bookmarks = [
+			domain.Bookmark{ label: 'ATLAS Project', path: 'D:/Dev/Projects/ATLAS', tag: 'code' },
+			domain.Bookmark{ label: 'Textures PBR', path: 'E:/Assets/Textures', tag: 'media' },
+			domain.Bookmark{ label: 'Downloads', path: 'C:/Users/RECLUSE/Downloads', tag: 'archive' },
+			domain.Bookmark{ label: 'Dev Root', path: 'D:/Dev', tag: 'dir' },
+		]
+		s.tabs = [
+			WorkspaceTab{ title: 'ATLAS', left_path: 'D:/Dev/Projects/ATLAS', right_path: 'E:/Assets/Textures' },
+			WorkspaceTab{ title: 'Home', left_path: 'C:/Users/RECLUSE/Downloads', right_path: 'D:/Dev' },
+		]
+		s.active_tab_idx = 0
+		s.navigate(.left, 'D:/Dev/Projects/ATLAS', true)
+		s.navigate(.right, 'E:/Assets/Textures', true)
+		s.status = 'Switched to Demo MemoryFS provider.'
+	} else {
+		local := fs.new_local_fs()
+		start := os.getwd().replace('\\', '/')
+		parent := domain.parent_path(start)
+		home := os.home_dir().replace('\\', '/')
+		s.provider = local
+		s.using_demo = false
+		s.volumes = local.volumes()
+		s.bookmarks = [
+			domain.Bookmark{ label: 'Workspace', path: start, tag: 'code' },
+			domain.Bookmark{ label: 'Parent Dir', path: parent, tag: 'dir' },
+			domain.Bookmark{ label: 'User Home', path: home, tag: 'media' },
+		]
+		s.tabs = [
+			WorkspaceTab{ title: os.file_name(start), left_path: start, right_path: parent },
+			WorkspaceTab{ title: 'Home', left_path: home, right_path: start },
+		]
+		s.active_tab_idx = 0
+		s.navigate(.left, start, true)
+		s.navigate(.right, parent, true)
+		s.status = 'Switched to LocalFS live disk (${start}).'
+	}
+	s.search_results = []domain.Entry{}
+	s.preview_hash = ''
+	s.refresh_preview()
+}
+
+pub fn (mut s AppState) open_external_path(raw_path string) {
+	clean := raw_path.replace('\\', '/')
+	if clean.len == 0 || !os.exists(clean) {
+		s.status = 'Dropped path does not exist: ${clean}'
+		return
+	}
+	if s.using_demo {
+		s.switch_provider_mode(false)
+	}
+	if os.is_dir(clean) {
+		s.navigate(s.active_pane, clean, true)
+	} else {
+		parent := domain.parent_path(clean)
+		s.navigate(s.active_pane, parent, true)
+		s.select_by_path(clean)
+	}
+	s.mode = .browser
+	s.status = 'Opened dropped path: ${clean}'
+}
+
+pub fn (mut s AppState) active_pane_mut() &PaneState {
+	return if s.active_pane == .left { &s.left } else { &s.right }
+}
+
+pub fn (s &AppState) active_pane_ref() &PaneState {
+	return if s.active_pane == .left { &s.left } else { &s.right }
+}
+
+pub fn (s &AppState) other_pane_ref() &PaneState {
+	return if s.active_pane == .left { &s.right } else { &s.left }
+}
+
+pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history bool) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	entries := s.provider.list(path) or {
+		pane.error_msg = err.msg()
+		s.status = 'Cannot open ${path}: ${err.msg()}'
+		return
+	}
+	pane.error_msg = ''
+	pane.path = path.replace('\\', '/')
+	if pane.path.len == 2 && pane.path[1] == `:` {
+		pane.path += '/'
+	}
+	pane.entries = entries
+	pane.scroll_offset = 0
+	pane.selected_idx = 0
+	if push_history {
+		if pane.history_pos + 1 < pane.history.len {
+			pane.history = pane.history[..pane.history_pos + 1].clone()
+		}
+		if pane.history.len == 0 || pane.history.last() != pane.path {
+			pane.history << pane.path
+			pane.history_pos = pane.history.len - 1
+		}
+	}
+	s.apply_filter(side)
+	s.sync_active_tab()
+	if !s.using_demo {
+		s.apply_cached_dir_stats(side)
+		if side == s.active_pane {
+			s.start_async_dir_scan(side)
+		}
+	}
+	if side == s.active_pane {
+		s.preview_hash = ''
+		s.refresh_graph_edges()
+		s.refresh_preview()
+	}
+	s.status = '${pane.filtered.len} items in ${pane.path}'
+}
+
+// apply_cached_dir_stats merges any previously computed real folder sizes immediately.
+pub fn (mut s AppState) apply_cached_dir_stats(side domain.PaneSide) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	s.scan_mu.lock()
+	cache := s.dir_stats_cache.clone()
+	s.scan_mu.unlock()
+	mut changed := false
+	for i := 0; i < pane.entries.len; i++ {
+		if pane.entries[i].kind != .dir {
+			continue
+		}
+		if st := cache[pane.entries[i].path] {
+			if st.scanned {
+				pane.entries[i] = domain.Entry{
+					...pane.entries[i]
+					size:       st.total_bytes
+					item_count: st.item_count
+				}
+				changed = true
+			}
+		}
+	}
+	if changed {
+		s.apply_filter(side)
+	}
+}
+
+// start_async_dir_scan scans real subfolder sizes off the UI thread so navigation never stalls.
+pub fn (mut s AppState) start_async_dir_scan(side domain.PaneSide) {
+	if s.using_demo {
+		return
+	}
+	pane_path := if side == .left { s.left.path } else { s.right.path }
+	s.scan_mu.lock()
+	if s.scanning_active {
+		s.scan_mu.unlock()
+		return
+	}
+	s.scanning_active = true
+	s.scan_mu.unlock()
+
+	spawn fn (mut st AppState, target string) {
+		results := fs.scan_child_dir_sizes(target, 40)
+		st.scan_mu.lock()
+		for k, v in results {
+			st.dir_stats_cache[k] = v
+		}
+		st.scanning_active = false
+		st.stats_dirty = true
+		st.scan_mu.unlock()
+	}(mut s, pane_path)
+}
+
+pub fn (mut s AppState) rescan_active_dir() {
+	if s.using_demo {
+		s.status = 'Demo mode uses synthetic folder sizes.'
+		return
+	}
+	s.start_async_dir_scan(s.active_pane)
+	s.status = 'Scanning real folder sizes in ${s.active_pane_ref().path}...'
+}
+
+pub fn (s &AppState) is_dir_scanned(path string) (bool, bool) {
+	if s.using_demo {
+		return true, false
+	}
+	if st := s.dir_stats_cache[path] {
+		return st.scanned, st.truncated
+	}
+	return false, false
+}
+
+pub fn (mut s AppState) populate_dir_stats(side domain.PaneSide) {
+	if s.using_demo {
+		return
+	}
+	mut pane := if side == .left { &s.left } else { &s.right }
+	stats_map := fs.scan_child_dir_sizes(pane.path, 40)
+	s.scan_mu.lock()
+	for k, v in stats_map {
+		s.dir_stats_cache[k] = v
+	}
+	s.scan_mu.unlock()
+	s.apply_cached_dir_stats(side)
+}
+
+pub fn (mut s AppState) refresh_graph_edges() {
+	pane := s.active_pane_ref()
+	if s.using_demo {
+		s.graph_edges = domain.build_graph_edges(pane.filtered)
+	} else {
+		s.graph_edges = fs.scan_project_graph_edges(pane.path, pane.filtered)
+	}
+}
+
+pub fn (mut s AppState) reload_both() {
+	lp := s.left.path
+	rp := s.right.path
+	s.navigate(.left, lp, false)
+	s.navigate(.right, rp, false)
+}
+
+pub fn (mut s AppState) apply_filter(side domain.PaneSide) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	needle := pane.filter_text.trim_space().to_lower()
+	mut filtered := []domain.Entry{cap: pane.entries.len}
+	for e in pane.entries {
+		if !s.show_hidden && e.hidden {
+			continue
+		}
+		if s.active_tag.len > 0 && domain.asset_category(e) != s.active_tag {
+			continue
+		}
+		if needle.len > 0 && !e.name.to_lower().contains(needle) && !e.extension.contains(needle) {
+			continue
+		}
+		filtered << e
+	}
+	pane.filtered = domain.sort_entries(filtered, pane.sort_field, pane.sort_dir)
+	if pane.filtered.len == 0 {
+		pane.selected_idx = -1
+		pane.selected_path = ''
+	} else {
+		mut found := -1
+		if pane.selected_path.len > 0 {
+			for i, e in pane.filtered {
+				if e.path == pane.selected_path {
+					found = i
+					break
+				}
+			}
+		}
+		if found >= 0 {
+			pane.selected_idx = found
+		} else {
+			if pane.selected_idx < 0 || pane.selected_idx >= pane.filtered.len {
+				pane.selected_idx = 0
+			}
+			pane.selected_path = pane.filtered[pane.selected_idx].path
+		}
+	}
+}
+
+pub fn (mut s AppState) select_row(side domain.PaneSide, idx int) {
+	s.active_pane = side
+	mut pane := if side == .left { &s.left } else { &s.right }
+	if idx < 0 || idx >= pane.filtered.len {
+		return
+	}
+	pane.selected_idx = idx
+	pane.selected_path = pane.filtered[idx].path
+	s.preview_hash = ''
+	s.refresh_graph_edges()
+	s.refresh_preview()
+	s.status = 'Selected: ${pane.filtered[idx].name}'
+}
+
+pub fn (mut s AppState) select_by_path(path string) {
+	for i, e in s.left.filtered {
+		if e.path == path {
+			s.select_row(.left, i)
+			return
+		}
+	}
+	for i, e in s.right.filtered {
+		if e.path == path {
+			s.select_row(.right, i)
+			return
+		}
+	}
+}
+
+pub fn (mut s AppState) activate_selected(side domain.PaneSide) {
+	pane := if side == .left { &s.left } else { &s.right }
+	entry := pane.selected_entry() or { return }
+	if entry.kind == .dir {
+		s.navigate(side, entry.path, true)
+	} else if entry.kind == .symlink && entry.target.len > 0 {
+		s.navigate(side, entry.target, true)
+	} else {
+		s.inspector_tab = .preview
+		s.refresh_preview()
+		s.status = 'Inspecting ${entry.name} (${domain.format_bytes(entry.size)})'
+	}
+}
+
+pub fn (mut s AppState) go_up(side domain.PaneSide) {
+	pane := if side == .left { &s.left } else { &s.right }
+	parent := domain.parent_path(pane.path)
+	if parent != pane.path {
+		s.navigate(side, parent, true)
+	}
+}
+
+pub fn (mut s AppState) go_back(side domain.PaneSide) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	if pane.history_pos > 0 {
+		pane.history_pos--
+		target := pane.history[pane.history_pos]
+		s.navigate(side, target, false)
+	}
+}
+
+pub fn (mut s AppState) toggle_sort(side domain.PaneSide, field domain.SortField) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	if pane.sort_field == field {
+		pane.sort_dir = if pane.sort_dir == .asc { .desc } else { .asc }
+	} else {
+		pane.sort_field = field
+		pane.sort_dir = .asc
+	}
+	s.apply_filter(side)
+}
+
+pub fn (mut s AppState) move_selection(delta int, visible_rows int) {
+	mut pane := s.active_pane_mut()
+	if pane.filtered.len == 0 {
+		return
+	}
+	mut next := pane.selected_idx + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= pane.filtered.len {
+		next = pane.filtered.len - 1
+	}
+	pane.selected_idx = next
+	pane.selected_path = pane.filtered[next].path
+	if next < pane.scroll_offset {
+		pane.scroll_offset = next
+	} else if visible_rows > 0 && next >= pane.scroll_offset + visible_rows {
+		pane.scroll_offset = next - visible_rows + 1
+	}
+	s.preview_hash = ''
+	s.refresh_preview()
+}
+
+pub fn (mut s AppState) open_new_folder_modal() {
+	s.modal = .new_folder
+	s.modal_input = ''
+	s.status = 'Enter new folder name and press Confirm.'
+}
+
+pub fn (mut s AppState) open_rename_modal() {
+	entry := s.active_pane_ref().selected_entry() or {
+		s.status = 'Select an item to rename first.'
+		return
+	}
+	s.modal = .rename
+	s.modal_input = entry.name
+	s.status = 'Rename "${entry.name}"'
+}
+
+pub fn (mut s AppState) open_add_tag_modal() {
+	entry := s.active_pane_ref().selected_entry() or {
+		s.status = 'Select an item to tag first.'
+		return
+	}
+	s.modal = .add_tag
+	s.modal_input = ''
+	s.status = 'Add tag to "${entry.name}"'
+}
+
+pub fn (mut s AppState) open_palette() {
+	s.modal = .command_palette
+	s.palette_query = ''
+}
+
+pub fn (mut s AppState) close_modal() {
+	s.modal = .none
+	s.modal_input = ''
+	s.palette_query = ''
+}
+
+pub fn (mut s AppState) confirm_modal(input string) {
+	trimmed := input.trim_space()
+	match s.modal {
+		.new_folder {
+			if trimmed.len == 0 {
+				s.status = 'Folder name cannot be empty.'
+				return
+			}
+			dst := domain.normalize_join(s.active_pane_ref().path, trimmed)
+			job := s.engine.enqueue(.mkdir, '', dst, .skip)
+			s.engine.run_job_by_id(job.id, mut s.provider)
+			s.reload_both()
+			s.status = 'Created folder "${trimmed}" (#${job.id})'
+		}
+		.rename {
+			entry := s.active_pane_ref().selected_entry() or {
+				s.close_modal()
+				return
+			}
+			if trimmed.len == 0 || trimmed == entry.name {
+				s.close_modal()
+				return
+			}
+			dst := domain.normalize_join(domain.parent_path(entry.path), trimmed)
+			job := s.engine.enqueue(.rename, entry.path, dst, .skip)
+			s.engine.run_job_by_id(job.id, mut s.provider)
+			s.reload_both()
+			s.select_by_path(dst)
+			s.status = 'Renamed to "${trimmed}" (#${job.id})'
+		}
+		.add_tag {
+			entry := s.active_pane_ref().selected_entry() or {
+				s.close_modal()
+				return
+			}
+			tag := trimmed.trim_left('#').to_lower()
+			if tag.len > 0 {
+				mut existing := s.custom_tags[entry.path] or { []string{} }
+				if tag !in existing {
+					existing << tag
+					s.custom_tags[entry.path] = existing
+					if s.idx_ready {
+						s.idx.save_tag(entry.path, tag) or {}
+					}
+				}
+				s.status = 'Tagged "${entry.name}" with #${tag}'
+			}
+		}
+		else {}
+	}
+	s.close_modal()
+}
+
+pub fn (mut s AppState) enqueue_copy_to_other() {
+	src_pane := s.active_pane_ref()
+	dst_pane := s.other_pane_ref()
+	entry := src_pane.selected_entry() or {
+		s.status = 'Nothing selected to copy.'
+		return
+	}
+	dst := domain.normalize_join(dst_pane.path, entry.name)
+	job := s.engine.enqueue(.copy, entry.path, dst, .rename_copy)
+	s.status = 'Queued COPY #${job.id}: ${entry.name} -> ${dst_pane.path}'
+}
+
+pub fn (mut s AppState) enqueue_move_to_other() {
+	src_pane := s.active_pane_ref()
+	dst_pane := s.other_pane_ref()
+	entry := src_pane.selected_entry() or {
+		s.status = 'Nothing selected to move.'
+		return
+	}
+	dst := domain.normalize_join(dst_pane.path, entry.name)
+	job := s.engine.enqueue(.move, entry.path, dst, .skip)
+	s.status = 'Queued MOVE #${job.id}: ${entry.name} -> ${dst_pane.path}'
+}
+
+pub fn (mut s AppState) enqueue_delete_selected() {
+	src_pane := s.active_pane_ref()
+	entry := src_pane.selected_entry() or {
+		s.status = 'Nothing selected to delete.'
+		return
+	}
+	job := s.engine.enqueue(.delete, entry.path, '', .skip)
+	s.status = 'Queued DELETE #${job.id}: ${entry.name} (review in OPERATIONS)'
+}
+
+pub fn (mut s AppState) run_queue() {
+	if s.engine.pending_count() == 0 {
+		s.status = 'No pending operations in queue.'
+		return
+	}
+	started := s.engine.run_all_async(mut s.provider)
+	if started {
+		s.status = 'Background worker executing queued operations...'
+	} else {
+		s.status = 'Background worker is already busy.'
+	}
+}
+
+pub fn (mut s AppState) tick() bool {
+	s.telemetry.sample()
+	mut changed := false
+	s.scan_mu.lock()
+	dirty_stats := s.stats_dirty
+	if dirty_stats {
+		s.stats_dirty = false
+	}
+	s.scan_mu.unlock()
+	if dirty_stats {
+		s.apply_cached_dir_stats(.left)
+		s.apply_cached_dir_stats(.right)
+		changed = true
+	}
+	if s.engine.consume_dirty_ui() {
+		s.reload_both()
+		if !s.engine.is_busy() {
+			s.status = 'Background queue finished — panes refreshed.'
+		}
+		changed = true
+	}
+	if !s.using_demo && !s.engine.is_busy() {
+		if s.watcher.check_changed(s.left.path) {
+			s.navigate(.left, s.left.path, false)
+			s.status = 'Detected external change in ${s.left.path}'
+			changed = true
+		}
+		if s.watcher.check_changed(s.right.path) {
+			s.navigate(.right, s.right.path, false)
+			s.status = 'Detected external change in ${s.right.path}'
+			changed = true
+		}
+	}
+	return changed
+}
+
+pub fn (mut s AppState) init_index(path string) {
+	if s.idx_ready {
+		s.idx.close()
+		s.idx_ready = false
+	}
+	idx := index.open_sqlite_index(path) or {
+		s.status = 'SQLite index unavailable: ${err.msg()}'
+		return
+	}
+	s.idx = idx
+	s.idx_ready = true
+	s.indexed_count = s.idx.entry_count()
+	s.saved_searches = s.idx.list_saved_searches()
+	loaded_tags := s.idx.load_all_tags()
+	for k, v in loaded_tags {
+		s.custom_tags[k] = v
+	}
+}
+
+pub fn (mut s AppState) apply_persisted_config() {
+	cfg := load_config(config_path())
+	s.high_contrast = cfg.high_contrast
+	s.reduced_effects = cfg.reduced_effects
+	s.show_bottom_dock = cfg.show_bottom_dock
+	s.show_hidden = cfg.show_hidden
+	s.use_trash = cfg.use_trash
+	s.density = if cfg.compact_density { .compact } else { .comfortable }
+	if mut s.provider is fs.LocalFS {
+		s.provider.use_trash = cfg.use_trash
+	}
+}
+
+pub fn (s &AppState) persist_config() {
+	save_config(config_path(), PersistedConfig{
+		high_contrast:    s.high_contrast
+		reduced_effects:  s.reduced_effects
+		show_bottom_dock: s.show_bottom_dock
+		show_hidden:      s.show_hidden
+		use_trash:        s.use_trash
+		compact_density:  s.density == .compact
+	}) or {}
+}
+
+pub fn (mut s AppState) save_current_search() {
+	q := s.search_query.trim_space()
+	if q.len == 0 {
+		s.status = 'Enter a search query first.'
+		return
+	}
+	if s.idx_ready {
+		s.idx.save_search(q, q) or {}
+		s.saved_searches = s.idx.list_saved_searches()
+	} else if q !in s.saved_searches {
+		s.saved_searches << q
+	}
+	s.status = 'Saved search "${q}".'
+}
+
+pub fn (mut s AppState) scan_duplicates() {
+	groups := ops.find_duplicates(s.active_pane_ref().filtered, s.using_demo)
+	s.dup_groups = groups
+	if groups.len == 0 {
+		s.dup_summary = '0 duplicate groups in ${s.active_pane_ref().path}.'
+		s.status = s.dup_summary
+		s.mode = .search
+		return
+	}
+	mut total_dups := 0
+	mut dup_entries := []domain.Entry{}
+	for g in groups {
+		total_dups += g.paths.len
+		for p in g.paths {
+			dup_entries << domain.Entry{
+				provider_id: if s.using_demo { 'memory' } else { 'local' }
+				path:        p
+				name:        p.all_after_last('/')
+				kind:        .file
+				size:        g.size
+				extension:   domain.file_ext(p)
+				tags:        ['duplicate']
+			}
+		}
+	}
+	s.search_results = dup_entries
+	s.dup_summary = '${groups.len} duplicate group(s) (${total_dups} files) found!'
+	s.status = s.dup_summary
+	s.mode = .search
+}
+
+pub fn (mut s AppState) check_updates() {
+	repo := os.getenv('ATLAS_REPO')
+	res := check_for_update(repo)
+	s.status = res.message
+}
+
+pub fn (mut s AppState) launch_terminal() {
+	target := if s.using_demo { os.getwd() } else { s.active_pane_ref().path }
+	msg := fs.open_terminal_at(target) or {
+		s.status = 'Terminal launch failed: ${err.msg()}'
+		return
+	}
+	s.status = msg
+}
+
+pub fn (mut s AppState) undo_last_op() {
+	msg := s.engine.undo_last(mut s.provider) or {
+		s.status = 'Undo: ${err.msg()}'
+		return
+	}
+	s.reload_both()
+	s.status = msg
+}
+
+pub fn (mut s AppState) redo_last_op() {
+	msg := s.engine.redo_last(mut s.provider) or {
+		s.status = 'Redo: ${err.msg()}'
+		return
+	}
+	s.reload_both()
+	s.status = msg
+}
+
+pub fn (mut s AppState) rebuild_index() {
+	if !s.idx_ready {
+		s.init_index(':memory:')
+	}
+	if !s.idx_ready {
+		return
+	}
+	sw := time.new_stopwatch()
+	mut visited := map[string]bool{}
+	mut queue := [s.left.path, s.right.path]
+	mut scanned := 0
+	mut indexed := 0
+	for queue.len > 0 && scanned < 28 && indexed < 450 && sw.elapsed().milliseconds() < 120 {
+		dir := queue[0]
+		queue.delete(0)
+		if visited[dir] {
+			continue
+		}
+		visited[dir] = true
+		scanned++
+		entries := s.provider.list(dir) or { continue }
+		for e in entries {
+			if e.name in ['node_modules', '.git', 'target', '.dart_tool', '\$RECYCLE.BIN', 'System Volume Information'] {
+				continue
+			}
+			tagged := domain.Entry{
+				...e
+				tags: s.entry_tags(e)
+			}
+			s.idx.upsert(tagged) or { continue }
+			indexed++
+			if indexed >= 450 || sw.elapsed().milliseconds() >= 120 {
+				break
+			}
+			if e.kind == .dir && queue.len < 32 {
+				queue << e.path
+			}
+		}
+	}
+	s.indexed_count = s.idx.entry_count()
+	ms := sw.elapsed().milliseconds()
+	mode_lbl := if s.idx.has_fts5 { 'FTS5' } else { 'SQL' }
+	s.status = 'Indexed ${s.indexed_count} entries (${mode_lbl}) in ${ms} ms.'
+}
+
+pub fn (mut s AppState) toggle_recycle_bin() {
+	s.use_trash = !s.use_trash
+	if mut s.provider is fs.LocalFS {
+		s.provider.use_trash = s.use_trash
+	}
+	s.status = if s.use_trash {
+		'Delete mode: Windows Recycle Bin (safe).'
+	} else {
+		'Delete mode: PERMANENT delete.'
+	}
+}
+
+pub fn (mut s AppState) run_bench_10k() {
+	if !s.using_demo {
+		s.switch_provider_mode(true)
+	}
+	if mut s.provider is fs.MemoryFS {
+		s.provider.seed_benchmark_10k('D:/Bench10K')
+		sw := time.new_stopwatch()
+		entries := s.provider.list('D:/Bench10K') or {
+			s.status = 'Bench error: ${err.msg()}'
+			return
+		}
+		_ = domain.sort_entries(entries, .size, .desc)
+		ms := sw.elapsed().milliseconds()
+		s.active_pane = .left
+		s.left.view_mode = .list
+		s.navigate(.left, 'D:/Bench10K', true)
+		s.mode = .browser
+		s.status = 'BENCH 10K: listed + sorted ${entries.len} entries in ${ms} ms (virtualized).'
+	}
+}
+
+pub fn (mut s AppState) compute_selected_hash() {
+	entry := s.active_pane_ref().selected_entry() or {
+		s.status = 'Select a file to hash.'
+		return
+	}
+	if entry.kind == .dir || entry.kind == .symlink {
+		s.preview_hash = 'N/A (not a regular file)'
+		return
+	}
+	if s.using_demo {
+		s.preview_hash = 'demo-sha256:e3b0c44298fc1c149afbf4c8996fb924'
+		s.status = 'Computed demo hash for ${entry.name}'
+		return
+	}
+	h := fs.file_sha256(entry.path) or {
+		s.preview_hash = 'Error: ${err.msg()}'
+		return
+	}
+	s.preview_hash = h
+	s.status = 'SHA-256 verified for ${entry.name}'
+}
+
+pub fn (mut s AppState) run_search(query string) {
+	s.search_query = query
+	q := query.trim_space().to_lower()
+	if q.len == 0 {
+		s.search_results = []domain.Entry{}
+		return
+	}
+	if s.idx_ready && s.indexed_count > 0 {
+		sw := time.new_stopwatch()
+		hits := s.idx.search(domain.Query{ text: q })
+		ms := sw.elapsed().milliseconds()
+		s.search_results = hits
+		engine_lbl := if s.idx.has_fts5 { 'FTS5' } else { 'SQL' }
+		s.status = '${engine_lbl} search "${query}": ${hits.len} match(es) in ${ms} ms (${s.indexed_count} indexed).'
+		return
+	}
+	mut hits := []domain.Entry{}
+	mut visited := map[string]bool{}
+	mut queue := [s.left.path, s.right.path]
+	mut scanned := 0
+	for queue.len > 0 && scanned < 250 && hits.len < 80 {
+		dir := queue[0]
+		queue.delete(0)
+		if visited[dir] {
+			continue
+		}
+		visited[dir] = true
+		scanned++
+		entries := s.provider.list(dir) or { continue }
+		for e in entries {
+			tags := s.entry_tags(e)
+			if e.name.to_lower().contains(q) || e.extension.contains(q) || q in tags {
+				hits << e
+			}
+			if e.kind == .dir && queue.len < 200 {
+				queue << e.path
+			}
+		}
+	}
+	s.search_results = hits
+	s.status = 'Live search "${query}": ${hits.len} match(es) (${scanned} dirs scanned).'
+}
+
+pub fn (mut s AppState) toggle_plugin(id string) {
+	for i := 0; i < s.plugins.len; i++ {
+		if s.plugins[i].id == id {
+			s.plugins[i] = domain.PluginManifest{
+				...s.plugins[i]
+				enabled: !s.plugins[i].enabled
+			}
+			state_label := if s.plugins[i].enabled { 'enabled' } else { 'disabled' }
+			s.status = 'Plugin ${s.plugins[i].name} ${state_label}.'
+			return
+		}
+	}
+}
+
+pub fn (mut s AppState) refresh_preview() {
+	s.preview_img_path = ''
+	entry := s.active_pane_ref().selected_entry() or {
+		s.preview_text = 'Select a file or folder to inspect.'
+		return
+	}
+	if entry.kind == .dir {
+		s.preview_text = 'Directory: ${entry.path}\nItems: ${entry.item_count}\nModified: ${entry.formatted_modified()}'
+		return
+	}
+	if entry.kind == .symlink {
+		s.preview_text = 'Symbolic link\nSource: ${entry.path}\nTarget: ${entry.target}'
+		return
+	}
+	if !s.using_demo && entry.kind == .archive && os.exists(entry.path) {
+		items := fs.list_archive_entries(entry.path, 40) or {
+			s.preview_text = 'Archive preview error: ${err.msg()}'
+			return
+		}
+		mut lines := ['ARCHIVE VFS (${items.len} shown):']
+		for it in items {
+			lines << (if it.kind == .dir { '  [D] ${it.name}/' } else { '      ${it.name}' })
+		}
+		s.preview_text = lines.join('\n')
+		return
+	}
+	if !s.using_demo && entry.extension in ['png', 'jpg', 'jpeg', 'bmp', 'gif'] && os.exists(entry.path) {
+		s.preview_img_path = entry.path
+		s.preview_text = 'Image: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nModified: ${entry.formatted_modified()}'
+		return
+	}
+	if domain.is_text_ext(entry.extension) || s.using_demo {
+		raw := s.provider.read_bytes(entry.path, 4096) or {
+			s.preview_text = 'Unable to read preview: ${err.msg()}'
+			return
+		}
+		s.preview_text = domain.sanitize_text_preview(raw, 2000)
+		return
+	}
+	s.preview_text = 'Binary preview pending Phase 2 provider\n\nFile: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nType: ${domain.kind_badge(entry)}'
+}

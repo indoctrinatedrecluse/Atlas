@@ -1,0 +1,24 @@
+# Compiled V binaries
+*.exe
+*.out
+*.dll
+*.so
+*.dylib
+/atlas
+/build/
+/dist/
+assets/atlas.res
+
+# Local ATLAS runtime data & caches
+.atlas/
+*.db
+*.db-wal
+*.db-shm
+thumbnails/
+
+# OS / Editor noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/

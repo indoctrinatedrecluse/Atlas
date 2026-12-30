@@ -1,0 +1,60 @@
+module app
+
+fn test_palette_filtering() {
+	mut state := new_demo_state()
+	all := palette_commands(state)
+	assert all.len >= 18
+
+	state.palette_query = 'rename'
+	filtered := palette_commands(state)
+	assert filtered.len == 1
+	assert filtered[0].id == 'cmd_rename'
+}
+
+fn test_new_folder_and_rename_modals() {
+	mut state := new_demo_state()
+	state.open_new_folder_modal()
+	assert state.modal == .new_folder
+	state.confirm_modal('shaders_lab')
+	assert state.modal == .none
+	assert state.provider.exists('D:/Dev/Projects/ATLAS/shaders_lab')
+
+	state.select_by_path('D:/Dev/Projects/ATLAS/shaders_lab')
+	state.open_rename_modal()
+	assert state.modal == .rename
+	state.confirm_modal('shaders_v2')
+	assert state.provider.exists('D:/Dev/Projects/ATLAS/shaders_v2')
+	assert !state.provider.exists('D:/Dev/Projects/ATLAS/shaders_lab')
+}
+
+fn test_tabs_grid_and_tag_filter() {
+	mut state := new_demo_state()
+	start_tabs := state.tabs.len
+	state.new_tab()
+	assert state.tabs.len == start_tabs + 1
+	state.close_tab(state.tabs.len - 1)
+	assert state.tabs.len == start_tabs
+	state.switch_tab(0)
+
+	assert state.left.view_mode == .grid
+	state.toggle_view_mode(.left)
+	assert state.left.view_mode == .list
+
+	all_len := state.left.filtered.len
+	state.set_tag_filter('dir')
+	assert state.left.filtered.len > 0
+	assert state.left.filtered.len < all_len
+	state.set_tag_filter('dir') // toggle back off
+	assert state.left.filtered.len == all_len
+}
+
+fn test_custom_tags_and_telemetry() {
+	mut state := new_demo_state()
+	entry := state.left.selected_entry() or { panic('expected entry') }
+	state.open_add_tag_modal()
+	state.confirm_modal('Hero')
+	tags := state.entry_tags(entry)
+	assert 'hero' in tags
+	assert state.telemetry.cpu_history.len == 12
+	assert state.telemetry.ram_history.len == 12
+}
