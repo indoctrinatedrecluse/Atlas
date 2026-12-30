@@ -6,3 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-30
+
+### Added
+- **GIT MATRIX inside the GRAPH tab:** a `RELATIONS` / `GIT` segmented switch that follows the active pane folder automatically (walks up to the repo root, discovers child/sibling repos for multi-repo switching, refreshes on navigation and pane focus).
+  - Flashy commit timeline with colored lane rails/nodes, `HEAD`/branch/tag badges, author, relative time, and per-commit `files / +insertions / -deletions` shortstats, with pager (`< PREV` / `NEXT >`, PgUp/PgDn, Up/Down commit stepping).
+  - Branch hero chip (detached/amber), upstream tracking with `ahead/behind` sync pill, remote URL, and `STAGED / MODIFIED / UNTRACKED / CONFLICT` stat pills.
+  - Working-tree panel with per-file status rows (`git status` codes) — single-click inspects, double-click opens in Browser, right-click offers open/default-app/VS Code/reveal/copy-path.
+  - Commit Inspector showing the selected commit's file-level diff (`A/M/D/R` + line counts), plus Branches & Remote panel when no commit is selected; `REFRESH` re-reads git safely with `--no-optional-locks`.
+  - Area-aware right-click menus for commit rows, working-tree rows, and the Git canvas.
+- **Consolidated file-manager click & keyboard behavior:**
+  - Single-click selects/previews, double-click opens — files launch in the OS default app (same as Explorer), folders navigate, archives open in the in-app archive browser. Applied consistently to Browser list/grid, dock tiles, Spatial tiles, Graph nodes, Search hits, and Compare rows.
+  - `Enter` opens the selected item (Search hits / Compare rows open their selection too), `Delete` immediately deletes the active selection (undoable via `Ctrl+Z`), `Space` toggles multi-select, `Home`/`End` jump to first/last item.
+  - `Ctrl+click` toggles selection and `Shift+click` range-selects list/grid rows like Windows Explorer; right-click selects the item under the cursor across Search/Compare/Git views.
+- **COMPARE / SYNC MATRIX mode (`Ctrl+7`):** side-by-side Left vs Right comparison with per-row status (`SYNC`, `DIFF`, `L NEWER`, `R NEWER`, `L ONLY`, `R ONLY`), status filter chips with live counts, balance bar, per-row directional push buttons (`L>` / `<R`), bulk `PUSH L -> R` / `PUSH R -> L`, `SWAP` panes, and pagination (`< PREV` / `NEXT >` / PgUp / PgDn).
+- **Go To Path modal (`Ctrl+L`):** accepts folders, files (selects in Browser), and virtual archive paths (`archive.zip::inner`).
+- **Pane swap (`Ctrl+Shift+S`):** exchanges Left and Right panes in place, refreshes preview and comparison.
+- **Clipboard status indicator** in the status bar (`CLIP:COPY n` / `CLIP:CUT n`).
+- Area-aware right-click context menus for Compare rows and Compare workspace blank space.
+- Explorer "Open in ATLAS" and CLI path arguments now navigate the launched window to the given folder/file.
+- **Responsive layout:** every tab adapts to window resizes and maximization; the window enforces a 960x640 minimum client size (DPI-scaled) so the shell never collapses, and the top bar switches to a compact layout before the mode tabs would overlap.
+- **Cyberpunk custom mouse cursor** inside the app window: a glowing closed-fist-with-raised-middle-finger pointer rendered from a multi-resolution `.cur` (32/48/64), applied via window chrome subclassing and loaded relative to the executable so shortcuts and Explorer launches work from any working directory.
+- **Automatic update check on app open:** a single background request against the release manifest (`version.json` on the latest GitHub release, overridable via `ATLAS_REPO`); when a newer version is available the status bar surfaces it (manual check remains in the context menu / command palette `Ctrl+K`).
+
+### Changed
+- Top-bar telemetry pills now start at a wider window threshold so all seven mode tabs stay readable.
+
+### Fixed
+- Inspector quick-action hero buttons (OS Open / VS Code / Explorer / Extract / Zip / Hash) no longer overflow the hero card in the DIR view of the Browser tab.
+- Custom cursor bitmaps no longer get double-scaled, clipped at the bottom edge, or misaligned at high DPI; hotspot tracks the raised fingertip across all cursor sizes.
+- Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
+- Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
+
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/indoctrinatedrecluse/Atlas/releases/tag/v1.0.0

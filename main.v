@@ -11,6 +11,7 @@ const window_title = 'ATLAS — Next-Gen File Manager'
 
 __global atlas_app = &app.AppState(unsafe { nil })
 __global icon_applied = false
+__global chrome_applied = false
 
 fn build() ui.Element {
 	return ui_shell.build_shell(atlas_app)
@@ -43,13 +44,34 @@ fn on_pointer_move(x f64, y f64) {
 	ui_shell.handle_pointer_move(mut atlas_app, x, y)
 }
 
+// asset_path resolves a bundled runtime asset from the cwd or the exe directory
+// (installer shortcuts and Explorer context-menu launches don't share a working dir).
+fn asset_path(name string) string {
+	candidates := [
+		os.join_path(os.getwd(), 'assets', name),
+		os.join_path(os.dir(os.executable()), 'assets', name),
+	]
+	for c in candidates {
+		if os.exists(c) {
+			return c
+		}
+	}
+	return os.join_path(os.getwd(), 'assets', name)
+}
+
 // schedule_tick polls live Win32 CPU/RAM telemetry and completed background queue jobs.
 fn schedule_tick() {
 	ui.after(1.5, fn () {
 		if !icon_applied {
-			ico := os.join_path(os.getwd(), 'assets', 'atlas.ico')
+			ico := asset_path('atlas.ico')
 			if fs.apply_window_icon(window_title, ico) {
 				icon_applied = true
+			}
+		}
+		if !chrome_applied {
+			cur := asset_path('atlas_cursor.cur')
+			if fs.apply_window_chrome(window_title, cur, 960, 640) {
+				chrome_applied = true
 			}
 		}
 		if atlas_app.tick() {
@@ -65,6 +87,13 @@ fn main() {
 	} else {
 		atlas_app = app.new_local_state()
 	}
+	// Support Explorer "Open in ATLAS" (%1 / %V) and CLI folder/file arguments.
+	for arg in os.args[1..] {
+		if !arg.starts_with('-') && arg.len > 0 {
+			atlas_app.open_external_path(arg)
+			break
+		}
+	}
 	if sheet := ui.parse_stylesheet(ui_shell.atlas_stylesheet()) {
 		ui.set_global_stylesheet(sheet)
 		ui.set_stylesheet_dark(true)
@@ -76,10 +105,16 @@ fn main() {
 	ui.on_pointer_move(on_pointer_move)
 	// Try applying the live Win32 titlebar/taskbar icon immediately after window opens.
 	ui.after(0.25, fn () {
-		ico := os.join_path(os.getwd(), 'assets', 'atlas.ico')
+		ico := asset_path('atlas.ico')
 		if fs.apply_window_icon(window_title, ico) {
 			icon_applied = true
 		}
+		cur := asset_path('atlas_cursor.cur')
+		if fs.apply_window_chrome(window_title, cur, 960, 640) {
+			chrome_applied = true
+		}
+		// Single background update-manifest check per app open.
+		atlas_app.start_auto_update_check()
 	})
 	schedule_tick()
 	ui.run_window(window_title, 1400, 860, build, on_event)

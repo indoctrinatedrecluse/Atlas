@@ -4,7 +4,7 @@ import json2
 import os
 import fs
 
-pub const app_version = '0.1.0'
+pub const app_version = '1.0.0'
 
 pub struct UpdateManifest {
 pub:
@@ -54,7 +54,8 @@ fn parse_ver_parts(raw string) [3]int {
 }
 
 pub fn parse_update_manifest(raw_json string) !UpdateManifest {
-	return json2.decode[UpdateManifest](raw_json)
+	clean := raw_json.trim_left('\ufeff').trim_space()
+	return json2.decode[UpdateManifest](clean)
 }
 
 // verify_file_sha256 verifies downloaded binary/archive integrity before execution.

@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.1.0",
+  [string]$Version = "1.0.0",
   [string]$RepoSlug = ""
 )
 
@@ -16,9 +16,15 @@ if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 Write-Host "=== 1. Compiling Windows icon & version resource (atlas.res) ===" -ForegroundColor Cyan
-if ((Test-Path $vcvars) -and (Test-Path "$assets\atlas.rc")) {
-  cmd /c "call `"$vcvars`" && rc.exe /nologo /fo `"$assets\atlas.res`" `"$assets\atlas.rc`""
-  if ($LASTEXITCODE -ne 0) { throw "rc.exe failed!" }
+$haveVcvars = Test-Path $vcvars
+if (Test-Path "$assets\atlas.rc") {
+  if ($haveVcvars) {
+    cmd /c "call `"$vcvars`" && rc.exe /nologo /fo `"$assets\atlas.res`" `"$assets\atlas.rc`""
+    if ($LASTEXITCODE -ne 0) { throw "rc.exe failed!" }
+  } elseif (Get-Command rc.exe -ErrorAction SilentlyContinue) {
+    rc.exe /nologo /fo "$assets\atlas.res" "$assets\atlas.rc"
+    if ($LASTEXITCODE -ne 0) { throw "rc.exe failed!" }
+  }
 }
 
 Write-Host "=== 2. Running unit tests ===" -ForegroundColor Cyan
@@ -28,19 +34,22 @@ $vExe = if (Get-Command v -ErrorAction SilentlyContinue) { "v" } else { "C:\v\v.
 if ($LASTEXITCODE -ne 0) { throw "Tests failed!" }
 
 Write-Host "=== 3. Building release executables (v$Version) ===" -ForegroundColor Yellow
-$haveRes = (Test-Path "$assets\atlas.res") -and (Test-Path $vcvars)
-if ($haveRes) {
-  cmd /c "call `"$vcvars`" && `"$vExe`" -cc msvc -prod -d ui_custom_rendering -cflags `"$assets\atlas.res`" -o `"$dist\atlas.exe`" ."
+$haveRes = Test-Path "$assets\atlas.res"
+$resFlag = if ($haveRes) { "-cflags `"$assets\atlas.res`" " } else { "" }
+if ($haveVcvars) {
+  cmd /c ("call `"$vcvars`" && `"$vExe`" -cc msvc -prod -d ui_custom_rendering " + $resFlag + "-o `"$dist\atlas.exe`" .")
   if ($LASTEXITCODE -ne 0) { throw "Custom MSVC build failed!" }
 
-  cmd /c "call `"$vcvars`" && `"$vExe`" -cc msvc -prod -cflags `"$assets\atlas.res`" -o `"$dist\atlas_native.exe`" ."
+  cmd /c ("call `"$vcvars`" && `"$vExe`" -cc msvc -prod " + $resFlag + "-o `"$dist\atlas_native.exe`" .")
   if ($LASTEXITCODE -ne 0) { throw "Native MSVC build failed!" }
 } else {
-  & $vExe -prod -d ui_custom_rendering -o "$dist\atlas.exe" .
-  if ($LASTEXITCODE -ne 0) { throw "Custom build failed!" }
+  # MSVC env already active (CI uses ilammy/msvc-dev-cmd) — cl/rc/link resolve from PATH.
+  $resArgs = if ($haveRes) { @("-cflags", "$assets\atlas.res") } else { @() }
+  & $vExe -cc msvc -prod -d ui_custom_rendering @resArgs -o "$dist\atlas.exe" .
+  if ($LASTEXITCODE -ne 0) { throw "Custom MSVC build failed!" }
 
-  & $vExe -prod -o "$dist\atlas_native.exe" .
-  if ($LASTEXITCODE -ne 0) { throw "Native build failed!" }
+  & $vExe -cc msvc -prod @resArgs -o "$dist\atlas_native.exe" .
+  if ($LASTEXITCODE -ne 0) { throw "Native MSVC build failed!" }
 }
 
 # Copy runtime assets next to binaries
@@ -49,6 +58,7 @@ New-Item -ItemType Directory -Force -Path $distAssets | Out-Null
 Copy-Item "$assets\cyber_bg.jpg" $distAssets -Force
 Copy-Item "$assets\atlas_icon.png" $distAssets -Force
 Copy-Item "$assets\atlas.ico" $distAssets -Force
+Copy-Item "$assets\atlas_cursor.cur" $distAssets -Force
 
 # Package sample out-of-process plugin (manifest + compiled JSON-RPC entrypoint)
 $distPlugins = Join-Path $dist "plugins\manifests"

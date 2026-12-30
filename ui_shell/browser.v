@@ -173,35 +173,45 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 		align:       .center
 	})
 
-	// Filter + quick action bar
-	kids << ui.text_field_with_change_and_submit('${prefix}_filter', '${prefix}_filter_submit', 'Filter ${prefix} pane...', pane.filter_text, ui.rect(6, header_h + 3, math.max(90.0, frame.width - 206), 23), box_bordered(p.bg_root, p.border, 4, 1), ui.TextStyle{
-		color:       p.ink
-		size:        10
-		font_family: mono_font
-	}, 0)
+	// Filter + quick action bar (filter collapses when the pane is too narrow)
+	show_filter := frame.width >= 300.0
+	narrow_bw := math.max(30.0, (frame.width - 12.0 - 9.0) / 4.0)
+	mk_x := if show_filter { frame.width - 194.0 } else { 6.0 }
+	open_x := if show_filter { frame.width - 147.0 } else { 6.0 + narrow_bw + 3.0 }
+	cpy_x := if show_filter { frame.width - 99.0 } else { 6.0 + narrow_bw * 2.0 + 6.0 }
+	mov_x := if show_filter { frame.width - 51.0 } else { 6.0 + narrow_bw * 3.0 + 9.0 }
+	mk_w := if show_filter { 44.0 } else { narrow_bw }
+	act_w := if show_filter { 45.0 } else { narrow_bw }
+	if show_filter {
+		kids << ui.text_field_with_change_and_submit('${prefix}_filter', '${prefix}_filter_submit', 'Filter ${prefix} pane...', pane.filter_text, ui.rect(6, header_h + 3, math.max(90.0, frame.width - 206), 23), box_bordered(p.bg_root, p.border, 4, 1), ui.TextStyle{
+			color:       p.ink
+			size:        10
+			font_family: mono_font
+		}, 0)
+	}
 
-	kids << ui.button('${prefix}_mkdir', '+DIR', ui.rect(frame.width - 194, header_h + 3, 44, 23), box_bordered(p.bg_panel_alt, p.green, 4, 1), ui.TextStyle{
+	kids << ui.button('${prefix}_mkdir', '+DIR', ui.rect(mk_x, header_h + 3, mk_w, 23), box_bordered(p.bg_panel_alt, p.green, 4, 1), ui.TextStyle{
 		color:       p.green
 		size:        8
 		font_family: mono_font
 		bold:        true
 		align:       .center
 	})
-	kids << ui.button('${prefix}_open', 'OPEN', ui.rect(frame.width - 147, header_h + 3, 45, 23), box_bordered(p.bg_panel_alt, p.cyan, 4, 1), ui.TextStyle{
+	kids << ui.button('${prefix}_open', 'OPEN', ui.rect(open_x, header_h + 3, act_w, 23), box_bordered(p.bg_panel_alt, p.cyan, 4, 1), ui.TextStyle{
 		color:       p.cyan
 		size:        8
 		font_family: mono_font
 		bold:        true
 		align:       .center
 	})
-	kids << ui.button('${prefix}_copy', 'CPY', ui.rect(frame.width - 99, header_h + 3, 45, 23), box_bordered(p.bg_panel_alt, p.yellow, 4, 1), ui.TextStyle{
+	kids << ui.button('${prefix}_copy', 'CPY', ui.rect(cpy_x, header_h + 3, act_w, 23), box_bordered(p.bg_panel_alt, p.yellow, 4, 1), ui.TextStyle{
 		color:       p.yellow
 		size:        8
 		font_family: mono_font
 		bold:        true
 		align:       .center
 	})
-	kids << ui.button('${prefix}_move', 'MOV', ui.rect(frame.width - 51, header_h + 3, 45, 23), box_bordered(p.bg_panel_alt, p.magenta, 4, 1), ui.TextStyle{
+	kids << ui.button('${prefix}_move', 'MOV', ui.rect(mov_x, header_h + 3, act_w, 23), box_bordered(p.bg_panel_alt, p.magenta, 4, 1), ui.TextStyle{
 		color:       p.magenta
 		size:        8
 		font_family: mono_font
@@ -245,13 +255,13 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 	}
 	sel_info := if e := pane.selected_entry() { text_trunc(e.name, 16) } else { '—' }
 	mut foot_kids := [
-		ui.label('${prefix}_ft_count', '${pane.cached_dir_count}d · ${pane.cached_file_count}f · ${domain.format_bytes(pane.cached_total_bytes)}', ui.rect(8, 4, 152, 16), ui.TextStyle{
+		ui.label('${prefix}_ft_count', '${pane.cached_dir_count}d · ${pane.cached_file_count}f · ${domain.format_bytes(pane.cached_total_bytes)}', ui.rect(8, 4, math.min(152.0, frame.width - 78.0), 16), ui.TextStyle{
 			color:       p.ink_muted
 			size:        9
 			font_family: mono_font
 		}),
 	]
-	if pane_sel_n > 0 && frame.width > 340 {
+	if pane_sel_n > 0 && frame.width >= 420 {
 		foot_kids << ui.label('${prefix}_ft_ms', '${pane_sel_n} SEL', ui.rect(162, 4, 42, 16), ui.TextStyle{
 			color:       p.cyan
 			size:        8
@@ -278,15 +288,16 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 			font_family: mono_font
 			align:       .center
 		})
-	} else {
-		foot_kids << ui.label('${prefix}_ft_sel', sel_info, ui.rect(164, 4, math.max(30.0, frame.width - 316), 16), ui.TextStyle{
-			color: p.yellow
+	} else if frame.width >= 250 {
+		sel_w := math.max(20.0, math.min(120.0, frame.width - 246.0))
+		foot_kids << ui.label('${prefix}_ft_sel', if pane_sel_n > 0 { '${pane_sel_n} SEL' } else { sel_info }, ui.rect(164, 4, sel_w, 16), ui.TextStyle{
+			color: if pane_sel_n > 0 { p.cyan } else { p.yellow }
 			size:  9
 			bold:  true
 		})
 	}
 	// Interactive pane-split ratio track (5 presets: 25% .. 75%) — mirrors the golden split knob!
-	if frame.width > 360 {
+	if frame.width >= 470 {
 		ratio_x := frame.width - 146.0
 		split_idx := int(math.max(0.0, math.min(4.0, math.round((math.max(0.25, math.min(0.75, split)) - 0.25) / 0.125))))
 		for k := 0; k < 5; k++ {
@@ -529,10 +540,11 @@ fn sort_header(id string, title string, active bool, dir domain.SortDir, frame u
 
 fn build_bottom_dock(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 	gap := 8.0
-	storage_w := math.max(220.0, frame.width * 0.30)
+	compact_dock := frame.width < 580.0
+	storage_w := if compact_dock { math.max(130.0, frame.width * 0.36) } else { math.max(220.0, frame.width * 0.30) }
 	remain := frame.width - storage_w - gap * 2.0
-	map_w := math.max(170.0, remain * 0.50)
-	graph_w := math.max(170.0, remain - map_w)
+	map_w := if compact_dock { math.max(130.0, remain * 0.52) } else { math.max(170.0, remain * 0.50) }
+	graph_w := if compact_dock { math.max(110.0, remain - map_w) } else { math.max(170.0, remain - map_w) }
 
 	active_pane := state.active_pane_ref()
 	edges := state.graph_edges
@@ -565,13 +577,16 @@ fn build_bottom_dock(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 			font_family: mono_font
 			bold:        true
 		}),
-		cyber_donut_chart('dock_donut', ui.rect(6, 24, 112, 112), slices, '${used_pct}%', 'USED', p),
 	]
-	mut vy := 32.0
-	lx := 118.0
-	lw := math.max(50.0, storage_w - lx - 10.0)
+	show_dock_donut := storage_w >= 205.0
+	if show_dock_donut {
+		storage_kids << cyber_donut_chart('dock_donut', ui.rect(6, 24, 112, 112), slices, '${used_pct}%', 'USED', p)
+	}
+	mut vy := if show_dock_donut { 32.0 } else { 28.0 }
+	lx := if show_dock_donut { 118.0 } else { 10.0 }
+	lw := math.max(50.0, storage_w - lx - if show_dock_donut { 10.0 } else { 10.0 })
 	for i, v in state.volumes {
-		if i >= 3 {
+		if i >= 3 || vy + 20.0 > frame.height - 28.0 {
 			break
 		}
 		ratio := v.used_ratio()
@@ -623,8 +638,9 @@ fn build_bottom_dock(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 	ranked := active_pane.cached_top_ranked
 	max_clusters := math.min(6, ranked.len)
 	if max_clusters > 0 {
-		mcols := math.min(3, max_clusters)
-		mrows := if max_clusters > 3 { 2 } else { 1 }
+		max_cols := if map_box.width < 170.0 { 2 } else { 3 }
+		mcols := math.min(max_cols, max_clusters)
+		mrows := int(math.ceil(f64(max_clusters) / f64(mcols)))
 		mgap := 5.0
 		tw := (map_box.width - mgap * f64(mcols - 1)) / f64(mcols)
 		th := (map_box.height - mgap * f64(mrows - 1)) / f64(mrows)

@@ -1,9 +1,11 @@
 module ui_shell
 
 import math
+import time
 import ui
 import domain
 import app
+import fs
 
 // build_shell constructs the root ATLAS window element tree.
 pub fn build_shell(state &app.AppState) ui.Element {
@@ -26,6 +28,7 @@ pub fn build_shell(state &app.AppState) ui.Element {
 		.browser { build_browser_mode(state, center_rect, p) }
 		.spatial { build_spatial_mode(state, center_rect, p) }
 		.graph { build_graph_mode(state, center_rect, p) }
+		.compare { build_compare_mode(state, center_rect, p) }
 		.search { build_search_mode(state, center_rect, p) }
 		.operations { build_operations_mode(state, center_rect, p) }
 		.plugins { build_plugins_mode(state, center_rect, p) }
@@ -60,28 +63,45 @@ pub fn build_shell(state &app.AppState) ui.Element {
 }
 
 fn build_topbar(state &app.AppState, w f64, h f64, p Palette) ui.Element {
+	// Three density tiers so the mode tabs never collide with the right utilities:
+	// full (brand + wide tabs), compact (logo-only brand + narrow tabs).
+	full_tabs_w := 688.0
+	compact_tabs_w := 546.0
+	compact := 178.0 + full_tabs_w + 8.0 > w - 354.0
+	tabs_start := if compact { 52.0 } else { 178.0 }
+	tabs_end := tabs_start + if compact { compact_tabs_w } else { full_tabs_w }
+
+	mut brand_kids := []ui.Element{}
+	if compact {
+		if state.icon_path.len > 0 {
+			brand_kids << ui.image('brand_logo', state.icon_path, ui.rect(3, 2, 28, 28))
+		} else {
+			atlas_logo_mark('brand_logo', ui.rect(6, 5, 22, 22), p)
+		}
+	} else {
+		brand_kids << if state.icon_path.len > 0 {
+			ui.image('brand_logo', state.icon_path, ui.rect(6, 4, 28, 28))
+		} else {
+			atlas_logo_mark('brand_logo', ui.rect(8, 7, 22, 22), p)
+		}
+		brand_kids << ui.label('brand_title', 'ATLAS', ui.rect(39, 4, 116, 17), ui.TextStyle{
+			color: p.yellow
+			size:  14
+			bold:  true
+		})
+		brand_kids << ui.label('brand_sub', 'NEXT-GEN FILE MANAGER', ui.rect(39, 21, 118, 10), ui.TextStyle{
+			color: p.cyan
+			size:  7
+			bold:  true
+		})
+	}
+
 	mut kids := [
 		ui.view('topbar_accent', ui.rect(0, h - 2, w, 2), box_gradient(p.yellow, p.cyan, 0, 0, p.cyan, 0, p.effects), []ui.Element{}),
-		ui.view('brand_box', ui.rect(10, 6, 162, 36), box_glow(p.bg_panel, p.yellow, 5, 1, p.yellow, 0.28, p.effects), [
-			if state.icon_path.len > 0 {
-				ui.image('brand_logo', state.icon_path, ui.rect(6, 4, 28, 28))
-			} else {
-				atlas_logo_mark('brand_logo', ui.rect(8, 7, 22, 22), p)
-			},
-			ui.label('brand_title', 'ATLAS', ui.rect(39, 4, 116, 17), ui.TextStyle{
-				color: p.yellow
-				size:  14
-				bold:  true
-			}),
-			ui.label('brand_sub', 'NEXT-GEN FILE MANAGER', ui.rect(39, 21, 118, 10), ui.TextStyle{
-				color: p.cyan
-				size:  7
-				bold:  true
-			}),
-		]),
+		ui.view('brand_box', ui.rect(10, if compact { 8 } else { 6 }, if compact { 34 } else { 162 }, if compact { 32 } else { 36 }), box_glow(p.bg_panel, p.yellow, 5, 1, p.yellow, 0.28, p.effects), brand_kids),
 	]
 
-	mut tx := 178.0
+	mut tx := tabs_start
 	for m in domain.all_modes {
 		active := state.mode == m
 		lbl := if m == .operations && state.engine.pending_count() > 0 {
@@ -89,23 +109,41 @@ fn build_topbar(state &app.AppState, w f64, h f64, p Palette) ui.Element {
 		} else {
 			m.label()
 		}
-		tw := if m == .operations { 112.0 } else if m == .browser { 96.0 } else { 90.0 }
+		tw := if compact {
+			match m {
+				.browser { 74.0 }
+				.spatial { 74.0 }
+				.graph { 64.0 }
+				.compare { 74.0 }
+				.search { 68.0 }
+				.operations { 94.0 }
+				.plugins { 74.0 }
+			}
+		} else {
+			if m == .operations { 112.0 } else if m == .browser { 96.0 } else { 90.0 }
+		}
+		ico_sz := if compact { 12.0 } else { 15.0 }
+		ico_x := if compact { 4.0 } else { 7.0 }
+		ico_y := if compact { 9.0 } else { 7.0 }
+		lbl_x := if compact { 19.0 } else { 25.0 }
+		lbl_y := if compact { 7.0 } else { 6.0 }
+		gap := if compact { 4.0 } else { 5.0 }
 		fg := if active { p.on_accent } else { p.ink_muted }
 		icon_c := if active { p.on_accent } else { p.cyan }
 		kids << ui.button_view(m.id(), ui.rect(tx, 10, tw, 29), box_glow(if active { p.yellow } else { p.bg_panel }, if active { p.yellow } else { p.border }, 4, 1, p.yellow, 0.34, p.effects && active), [
-			mode_icon('${m.id()}_ico', m, ui.rect(7, 7, 15, 15), icon_c),
-			ui.label('${m.id()}_lbl', lbl, ui.rect(25, 6, tw - 29, 17), ui.TextStyle{
+			mode_icon('${m.id()}_ico', m, ui.rect(ico_x, ico_y, ico_sz, ico_sz), icon_c),
+			ui.label('${m.id()}_lbl', lbl, ui.rect(lbl_x, lbl_y, tw - lbl_x - 3.0, 17), ui.TextStyle{
 				color:       fg
-				size:        9
+				size:        if compact { 8 } else { 9 }
 				font_family: mono_font
 				bold:        true
 			}),
 		])
-		tx += tw + 5.0
+		tx += tw + gap
 	}
 
 	// Live telemetry pills (matches Mockup 4 bottom header!)
-	if w >= 1260 {
+	if !compact && w - 512.0 >= tabs_end + 8.0 {
 		kids << ui.view('tel_pill_cpu', ui.rect(w - 504, 12, 68, 25), box_bordered(p.bg_root, p.border_soft, 4, 1), [
 			ui.label('tel_cpu_l', 'CPU ${state.telemetry.cpu_pct}%', ui.rect(4, 5, 60, 15), ui.TextStyle{
 				color:       p.cyan
@@ -417,6 +455,12 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 		accent := p.entry_color(entry)
 		is_arc := entry.kind == .archive
 		// Hero card with quick-action rows (OS Open / VS Code / Explorer / Extract / Zip / Hash)
+		qb_w := math.max(24.0, (frame.width - 56.0) / 5.0)
+		q_b0 := 10.0
+		q_b1 := q_b0 + qb_w + 4.0
+		q_b2 := q_b1 + qb_w + 4.0
+		q_b3 := q_b2 + qb_w + 4.0
+		q_b4 := q_b3 + qb_w + 4.0
 		mut hero_kids := [
 			entry_icon('insp_hero_ico', entry, ui.rect(10, 10, 22, 22), accent),
 			ui.label('insp_hero_badge', domain.kind_badge(entry), ui.rect(38, 12, 80, 16), ui.TextStyle{
@@ -435,56 +479,56 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				size:        9
 				font_family: mono_font
 			}),
-			ui.button('insp_qa_tag', '+TAG', ui.rect(10, 71, 44, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_tag', '+TAG', ui.rect(q_b0, 71, qb_w, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
 				color:       p.magenta
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_ren', 'REN', ui.rect(58, 71, 40, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_ren', 'REN', ui.rect(q_b1, 71, qb_w, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
 				color:       p.cyan
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_cpy', 'CPY', ui.rect(102, 71, 40, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_cpy', 'CPY', ui.rect(q_b2, 71, qb_w, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
 				color:       p.yellow
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_del', 'DEL', ui.rect(146, 71, 40, 18), box_bordered(p.bg_panel_alt, p.red, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_del', 'DEL', ui.rect(q_b3, 71, qb_w, 18), box_bordered(p.bg_panel_alt, p.red, 3, 1), ui.TextStyle{
 				color:       p.red
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_hash_btn', 'SHA', ui.rect(190, 71, 42, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
+			ui.button('insp_hash_btn', 'SHA', ui.rect(q_b4, 71, qb_w, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
 				color:       p.green
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_open', 'OPEN', ui.rect(10, 93, 42, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_open', 'OPEN', ui.rect(q_b0, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.yellow, 3, 1), ui.TextStyle{
 				color:       p.yellow
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_code', 'CODE', ui.rect(56, 93, 42, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_code', 'CODE', ui.rect(q_b1, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.cyan, 3, 1), ui.TextStyle{
 				color:       p.cyan
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			}),
-			ui.button('insp_qa_expl', 'EXPL', ui.rect(102, 93, 42, 18), box_bordered(p.bg_panel_alt, p.ink_muted, 3, 1), ui.TextStyle{
+			ui.button('insp_qa_expl', 'EXPL', ui.rect(q_b2, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.ink_muted, 3, 1), ui.TextStyle{
 				color:       p.ink_muted
 				size:        7
 				font_family: mono_font
@@ -493,14 +537,14 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 			}),
 		]
 		if is_arc {
-			hero_kids << ui.button('insp_qa_ext', 'EXT', ui.rect(148, 93, 40, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
+			hero_kids << ui.button('insp_qa_ext', 'EXT', ui.rect(q_b3, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
 				color:       p.green
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			})
-			hero_kids << ui.button('insp_qa_ext_other', 'EXT->', ui.rect(192, 93, 44, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
+			hero_kids << ui.button('insp_qa_ext_other', 'EXT->', ui.rect(q_b4, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.green, 3, 1), ui.TextStyle{
 				color:       p.green
 				size:        7
 				font_family: mono_font
@@ -508,14 +552,14 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				align:       .center
 			})
 		} else {
-			hero_kids << ui.button('insp_qa_zip', 'ZIP', ui.rect(148, 93, 40, 18), box_bordered(p.bg_panel_alt, p.amber, 3, 1), ui.TextStyle{
+			hero_kids << ui.button('insp_qa_zip', 'ZIP', ui.rect(q_b3, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.amber, 3, 1), ui.TextStyle{
 				color:       p.amber
 				size:        7
 				font_family: mono_font
 				bold:        true
 				align:       .center
 			})
-			hero_kids << ui.button('insp_qa_dup', 'DUP', ui.rect(192, 93, 44, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
+			hero_kids << ui.button('insp_qa_dup', 'DUP', ui.rect(q_b4, 93, qb_w, 18), box_bordered(p.bg_panel_alt, p.magenta, 3, 1), ui.TextStyle{
 				color:       p.magenta
 				size:        7
 				font_family: mono_font
@@ -647,7 +691,8 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 							else { cat.to_upper() }
 						}
 						kids << ui.view('insp_bd_d_${cat}', ui.rect(108, ly + 4, 7, 7), box_flat(p.category_color(cat), 2), []ui.Element{})
-						kids << ui.label('insp_bd_l_${cat}', lbl_name, ui.rect(120, ly, 92, 14), ui.TextStyle{
+						bd_legend_w := math.max(30.0, frame.width - 204.0)
+						kids << ui.label('insp_bd_l_${cat}', lbl_name, ui.rect(120, ly, bd_legend_w, 14), ui.TextStyle{
 							color:       p.ink_muted
 							size:        8
 							font_family: mono_font
@@ -764,7 +809,7 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				})
 				about_h := 112.0
 				sc_h := math.max(120.0, frame.height - 196.0 - about_h)
-				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..6   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nCtrl+C / X  Copy / Cut items\nCtrl+V      Paste in folder\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 184, frame.width - 24, sc_h), ui.TextStyle{
+				kids << ui.label('insp_info_body', 'Ctrl+K      Command palette\nCtrl+A      Select all\nCtrl+T      New workspace tab\nCtrl+G      Toggle Grid / List\nCtrl+1..7   Switch mode tab\nCtrl+Z / Y  Undo / Redo\nCtrl+H      Toggle dotfiles\nCtrl+R      Refresh both panes\nCtrl+C / X  Copy / Cut items\nCtrl+V      Paste in folder\nCtrl+L      Go to path / folder\nCtrl+7      Compare / Sync mode\nCtrl+Shift+S Swap L / R panes\nRight-Click Context menu\nUp / Down   Move selection\nEnter       Open / browse archive\nBackspace   Parent directory\nTab         Switch pane (L/R)\nF2          Rename selected\nF5          Copy -> other (batch)\nF6          Move -> other (batch)\nF7          New folder\nF8          Queue delete\nEsc         Close menu / dialog\n\nDrag dividers to resize panes.\nDrag files from Explorer to open.', ui.rect(12, 184, frame.width - 24, sc_h), ui.TextStyle{
 					color:       p.ink_muted
 					size:        9
 					font_family: mono_font
@@ -901,6 +946,7 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		.rename { 'RENAME ITEM' }
 		.batch_rename { 'BATCH RENAME PATTERN' }
 		.add_tag { 'ADD TAG' }
+		.goto_path { 'GO TO PATH' }
 		else { 'DIALOG' }
 	}
 	accent := match state.modal {
@@ -909,6 +955,7 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		.rename { p.cyan }
 		.batch_rename { p.yellow }
 		.add_tag { p.magenta }
+		.goto_path { p.cyan }
 		else { p.yellow }
 	}
 	placeholder := match state.modal {
@@ -917,6 +964,7 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		.rename { 'Enter new name...' }
 		.batch_rename { 'e.g. shot_{n} or {name}_v2' }
 		.add_tag { 'e.g. hero, wip, archive...' }
+		.goto_path { 'C:/path/to/folder or archive.zip::inner' }
 		else { '' }
 	}
 
@@ -957,33 +1005,50 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 fn build_statusbar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 	hidden_flag := if state.show_hidden { 'HID:ON' } else { 'HID:OFF' }
 	worker_flag := if state.engine.is_busy() { 'RUN' } else { 'Q:${state.engine.pending_count()}' }
+	clip_flag := if state.clip_paths.len > 0 {
+		'CLIP:${if state.clip_op == 'cut' { 'CUT' } else { 'COPY' }} ${state.clip_paths.len}'
+	} else {
+		'CLIP:-'
+	}
+	clip_col := if state.clip_paths.len > 0 {
+		if state.clip_op == 'cut' { p.magenta } else { p.cyan }
+	} else {
+		p.ink_dim
+	}
 	return ui.view('statusbar', frame, ui.BoxStyle{
 		bg:           p.bg_surface
 		border_color: p.border
 		border_top:   1
 	}, [
 		sparkline_bars('st_spark_cpu', ui.rect(10, 7, 56, 15), state.telemetry.cpu_history, p.cyan, p.bg_panel_alt),
-		ui.label('st_msg', state.status, ui.rect(76, 6, math.max(160.0, frame.width - 470), 16), ui.TextStyle{
+		ui.label('st_msg', state.status, ui.rect(76, 6, math.max(160.0, frame.width - 566), 16), ui.TextStyle{
 			color:       p.ink_muted
 			size:        9
 			font_family: mono_font
 		}),
-		ui.label('st_cpu', 'CPU ${state.telemetry.cpu_pct}%', ui.rect(frame.width - 376, 6, 56, 16), ui.TextStyle{
+		ui.label('st_cpu', 'CPU ${state.telemetry.cpu_pct}%', ui.rect(frame.width - 470, 6, 56, 16), ui.TextStyle{
 			color:       p.cyan
 			size:        9
 			font_family: mono_font
 			bold:        true
 			align:       .right
 		}),
-		sparkline_bars('st_spark_ram', ui.rect(frame.width - 314, 7, 46, 15), state.telemetry.ram_history, p.green, p.bg_panel_alt),
-		ui.label('st_ram', 'RAM ${state.telemetry.ram_pct}%', ui.rect(frame.width - 262, 6, 58, 16), ui.TextStyle{
+		sparkline_bars('st_spark_ram', ui.rect(frame.width - 408, 7, 46, 15), state.telemetry.ram_history, p.green, p.bg_panel_alt),
+		ui.label('st_ram', 'RAM ${state.telemetry.ram_pct}%', ui.rect(frame.width - 356, 6, 54, 16), ui.TextStyle{
 			color:       p.green
 			size:        9
 			font_family: mono_font
 			bold:        true
 			align:       .right
 		}),
-		ui.label('st_right', '${hidden_flag} · P:${if state.active_pane == .left { 'L' } else { 'R' }} · ${worker_flag}', ui.rect(frame.width - 196, 6, 184, 16), ui.TextStyle{
+		ui.label('st_clip', clip_flag, ui.rect(frame.width - 298, 6, 90, 16), ui.TextStyle{
+			color:       clip_col
+			size:        8
+			font_family: mono_font
+			bold:        state.clip_paths.len > 0
+			align:       .right
+		}),
+		ui.label('st_right', '${hidden_flag} · P:${if state.active_pane == .left { 'L' } else { 'R' }} · ${worker_flag}', ui.rect(frame.width - 200, 6, 188, 16), ui.TextStyle{
 			color:       p.yellow
 			size:        9
 			font_family: mono_font
@@ -999,6 +1064,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'mode_browser' { state.set_mode(.browser) }
 		'mode_spatial' { state.set_mode(.spatial) }
 		'mode_graph' { state.set_mode(.graph) }
+		'mode_compare' { state.set_mode(.compare) }
 		'mode_search' { state.set_mode(.search) }
 		'mode_operations' { state.set_mode(.operations) }
 		'mode_plugins' { state.set_mode(.plugins) }
@@ -1386,6 +1452,155 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'ctx_sp_next' { state.close_context_menu(); clamp_next_spatial_page(mut state) }
 		'ctx_gr_refresh' { state.close_context_menu(); state.refresh_graph_edges() }
 		'ctx_gr_open' { state.close_context_menu(); state.activate_selected(state.active_pane) }
+		// Git Matrix menus
+		'ctx_git_copy_hash' {
+			h := state.ctx_target
+			state.close_context_menu()
+			if h.len > 0 {
+				ui.set_clipboard_text(h)
+				state.status = 'Copied commit hash: ${h}'
+			}
+		}
+		'ctx_git_copy_subject' {
+			subj := state.ctx_label
+			state.close_context_menu()
+			if subj.len > 0 {
+				ui.set_clipboard_text(subj)
+				state.status = 'Copied commit subject: ${subj}'
+			}
+		}
+		'ctx_git_copy_summary' {
+			summ := '${state.ctx_id} ${state.ctx_label}'
+			state.close_context_menu()
+			ui.set_clipboard_text(summ)
+			state.status = 'Copied commit summary.'
+		}
+		'ctx_git_copy_branch' {
+			br := state.git_snapshot.branch
+			state.close_context_menu()
+			if br.len > 0 {
+				ui.set_clipboard_text(br)
+				state.status = 'Copied branch name: ${br}'
+			}
+		}
+		'ctx_git_copy_remote' {
+			ru := state.git_snapshot.remote_url
+			state.close_context_menu()
+			if ru.len > 0 {
+				ui.set_clipboard_text(ru)
+				state.status = 'Copied remote URL: ${ru}'
+			}
+		}
+		'ctx_git_clear' {
+			state.close_context_menu()
+			state.git_selected_commit = ''
+			state.git_commit_files = []
+			state.status = 'Commit selection cleared.'
+		}
+		'ctx_git_refresh' {
+			state.close_context_menu()
+			state.git_cache_key = ''
+			state.refresh_git_view(true)
+			state.status = 'Git Matrix refreshed.'
+		}
+		'ctx_git_relations' { state.close_context_menu(); state.switch_graph_view('graph') }
+		'ctx_git_browser' { state.close_context_menu(); state.set_mode(.browser) }
+		'ctx_git_term' { state.close_context_menu(); state.open_terminal_in(state.git_snapshot.repo_root) }
+		'ctx_git_reveal_dir' { state.close_context_menu(); state.reveal_path_explorer(state.git_snapshot.repo_root) }
+		'ctx_git_status_open' {
+			idx := state.ctx_index
+			p := state.ctx_target
+			state.close_context_menu()
+			state.git_selected_status = idx
+			if p.len > 0 {
+				state.open_external_path(p)
+			}
+		}
+		'ctx_git_status_default' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.open_path_default(p)
+		}
+		'ctx_git_status_vscode' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.open_path_vscode(p)
+		}
+		'ctx_git_status_reveal' {
+			p := state.ctx_target
+			state.close_context_menu()
+			state.reveal_path_explorer(p)
+		}
+		'ctx_git_status_copy_rel' {
+			rel := state.ctx_label
+			state.close_context_menu()
+			if rel.len > 0 {
+				ui.set_clipboard_text(rel)
+				state.status = 'Copied relative path: ${rel}'
+			}
+		}
+		// Compare / Sync matrix menus
+		'ctx_cmp_open' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.compare_open(idx)
+		}
+		'ctx_cmp_push_l' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.compare_push(idx, true)
+		}
+		'ctx_cmp_push_r' {
+			idx := state.ctx_index
+			state.close_context_menu()
+			state.compare_push(idx, false)
+		}
+		'ctx_cmp_push_all_l' { state.close_context_menu(); state.compare_sync_missing(true) }
+		'ctx_cmp_push_all_r' { state.close_context_menu(); state.compare_sync_missing(false) }
+		'ctx_cmp_swap' { state.close_context_menu(); state.swap_panes() }
+		'ctx_cmp_rescan' { state.close_context_menu(); state.refresh_compare(); state.status = 'Comparison refreshed.' }
+		'ctx_cmp_copy_l' {
+			idx := state.ctx_index
+			mut target := state.ctx_target
+			state.close_context_menu()
+			if idx >= 0 && idx < state.compare_rows.len && state.compare_rows[idx].left_path.len > 0 {
+				target = state.compare_rows[idx].left_path
+			}
+			if target.len > 0 {
+				ui.set_clipboard_text(target)
+				state.status = 'Copied path: ${target}'
+			}
+		}
+		'ctx_cmp_copy_r' {
+			idx := state.ctx_index
+			mut target := state.ctx_target
+			state.close_context_menu()
+			if idx >= 0 && idx < state.compare_rows.len && state.compare_rows[idx].right_path.len > 0 {
+				target = state.compare_rows[idx].right_path
+			}
+			if target.len > 0 {
+				ui.set_clipboard_text(target)
+				state.status = 'Copied path: ${target}'
+			}
+		}
+		'ctx_cmp_reveal_l' {
+			idx := state.ctx_index
+			mut target := ''
+			if idx >= 0 && idx < state.compare_rows.len {
+				target = state.compare_rows[idx].left_path
+			}
+			state.close_context_menu()
+			state.reveal_path_explorer(target)
+		}
+		'ctx_cmp_reveal_r' {
+			idx := state.ctx_index
+			mut target := ''
+			if idx >= 0 && idx < state.compare_rows.len {
+				target = state.compare_rows[idx].right_path
+			}
+			state.close_context_menu()
+			state.reveal_path_explorer(target)
+		}
 		// Search menus
 		'ctx_sr_open' {
 			idx := state.ctx_index
@@ -1571,6 +1786,58 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'sp_next' {
 			clamp_next_spatial_page(mut state)
 		}
+		'cmp_rescan' { state.refresh_compare(); state.status = 'Comparison refreshed.' }
+		'cmp_swap' { state.swap_panes() }
+		'cmp_push_l' { state.compare_sync_missing(true) }
+		'cmp_push_r' { state.compare_sync_missing(false) }
+		'cmp_prev' {
+			if state.compare_page > 0 {
+				state.compare_page--
+			}
+		}
+		'cmp_next' { clamp_next_compare_page(mut state) }
+		'cmp_f_all' { state.set_compare_filter('') }
+		'cmp_f_sync' { state.set_compare_filter('sync') }
+		'cmp_f_diff' { state.set_compare_filter('diff') }
+		'cmp_f_left' { state.set_compare_filter('left') }
+		'cmp_f_right' { state.set_compare_filter('right') }
+		'graph_view_rel' { state.switch_graph_view('graph') }
+		'graph_view_git' { state.switch_graph_view('git') }
+		'git_refresh' {
+			state.git_cache_key = ''
+			state.refresh_git_view(true)
+			if state.mode == .graph {
+				state.refresh_graph_edges()
+			}
+			state.status = if state.git_snapshot.available {
+				'Git Matrix refreshed — ${state.git_snapshot.repo_name} · ${state.git_snapshot.commits.len} commit(s).'
+			} else {
+				'Git Matrix refreshed — no repository here.'
+			}
+		}
+		'git_c_prev' {
+			if state.git_commit_page > 0 {
+				state.git_commit_page--
+			}
+		}
+		'git_c_next' { clamp_next_git_commit_page(mut state) }
+		'git_st_prev' {
+			if state.git_status_page > 0 {
+				state.git_status_page--
+			}
+		}
+		'git_st_next' { clamp_next_git_status_page(mut state) }
+		'git_clear_sel' {
+			if state.git_selected_commit.len > 0 {
+				state.git_selected_commit = ''
+				state.git_commit_files = []
+				state.status = 'Commit selection cleared.'
+			} else {
+				state.git_cache_key = ''
+				state.refresh_git_view(true)
+				state.status = 'Git Matrix refreshed.'
+			}
+		}
 		'sr_prev' {
 			if state.search_page > 0 {
 				state.search_page--
@@ -1583,8 +1850,8 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'right_back' { state.go_back(.right) }
 		'left_up' { state.go_up(.left) }
 		'right_up' { state.go_up(.right) }
-		'left_focus' { state.active_pane = .left; if state.mode == .graph { state.refresh_graph_edges() }; state.refresh_preview() }
-		'right_focus' { state.active_pane = .right; if state.mode == .graph { state.refresh_graph_edges() }; state.refresh_preview() }
+		'left_focus' { state.focus_pane(.left) }
+		'right_focus' { state.focus_pane(.right) }
 		'left_pin' { state.pin_current_dir(.left) }
 		'right_pin' { state.pin_current_dir(.right) }
 		'left_view_mode' { state.toggle_view_mode(.left) }
@@ -1623,6 +1890,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 			handle_dynamic_event(mut state, id)
 		}
 	}
+	state.double_click = false
 	ui.refresh()
 }
 
@@ -1632,6 +1900,9 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 		'cmd_mode_browser' { state.set_mode(.browser) }
 		'cmd_mode_spatial' { state.set_mode(.spatial) }
 		'cmd_mode_graph' { state.set_mode(.graph) }
+		'cmd_mode_compare' { state.set_mode(.compare) }
+		'cmd_goto_path' { state.open_goto_path_modal() }
+		'cmd_swap_panes' { state.swap_panes() }
 		'cmd_mode_search' { state.set_mode(.search) }
 		'cmd_mode_operations' { state.set_mode(.operations) }
 		'cmd_mode_plugins' { state.set_mode(.plugins) }
@@ -1683,6 +1954,20 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 fn handle_dynamic_event(mut state app.AppState, id string) {
 	if id.starts_with('pal_cmd_') {
 		run_palette_command(mut state, id[8..])
+	} else if id.starts_with('cmp_row_') {
+		idx := id[8..].int()
+		if idx >= 0 && idx < state.compare_rows.len {
+			state.compare_selected = idx
+			if state.double_click {
+				state.compare_open(idx)
+			} else {
+				state.status = 'Compare: ${state.compare_rows[idx].name} (double-click or Enter to open)'
+			}
+		}
+	} else if id.starts_with('cmp_send_l_') {
+		state.compare_push(id[11..].int(), true)
+	} else if id.starts_with('cmp_send_r_') {
+		state.compare_push(id[11..].int(), false)
 	} else if id.starts_with('tab_sel_') {
 		state.switch_tab(id[8..].int())
 	} else if id.starts_with('tab_cls_') {
@@ -1717,17 +2002,21 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		state.set_search_facet(if fv == 'all' { '' } else { fv })
 	} else if id.starts_with('left_row_') {
 		idx := id[9..].int()
-		if state.active_pane == .left && state.left.selected_idx == idx {
+		ctrl, shift := fs.click_modifiers()
+		if state.double_click && !ctrl && !shift {
+			state.select_row(.left, idx)
 			state.activate_selected(.left)
 		} else {
-			state.select_row(.left, idx)
+			state.click_row(.left, idx, ctrl, shift)
 		}
 	} else if id.starts_with('right_row_') {
 		idx := id[10..].int()
-		if state.active_pane == .right && state.right.selected_idx == idx {
+		ctrl, shift := fs.click_modifiers()
+		if state.double_click && !ctrl && !shift {
+			state.select_row(.right, idx)
 			state.activate_selected(.right)
 		} else {
-			state.select_row(.right, idx)
+			state.click_row(.right, idx, ctrl, shift)
 		}
 	} else if id.starts_with('left_crumb_') {
 		idx := id[11..].int()
@@ -1755,7 +2044,13 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		idx := id[10..].int()
 		ranked := state.active_pane_ref().cached_top_ranked
 		if idx >= 0 && idx < ranked.len {
-			state.select_by_path(ranked[idx].path)
+			target := ranked[idx]
+			if state.double_click {
+				state.select_by_path(target.path)
+				state.activate_selected(state.active_pane)
+			} else {
+				state.select_by_path(target.path)
+			}
 		}
 	} else if id.starts_with('spatial_tile_') {
 		idx := id[13..].int()
@@ -1763,8 +2058,9 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		ranked := pane.cached_top_ranked
 		if idx >= 0 && idx < ranked.len {
 			target := ranked[idx]
-			if target.path == pane.selected_path && target.kind == .dir {
-				state.navigate(state.active_pane, target.path, true)
+			if state.double_click {
+				state.select_by_path(target.path)
+				state.activate_selected(state.active_pane)
 			} else {
 				state.select_by_path(target.path)
 			}
@@ -1789,9 +2085,45 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		}
 		if idx >= 0 && idx < nodes.len {
 			state.select_by_path(nodes[idx])
+			if state.double_click {
+				state.activate_selected(state.active_pane)
+			}
+		}
+	} else if id.starts_with('git_commit_') {
+		idx := id[11..].int()
+		if idx >= 0 && idx < state.git_snapshot.commits.len {
+			c := state.git_snapshot.commits[idx]
+			state.git_selected_commit = c.hash
+			state.git_commit_files = fs.load_git_commit_files(state.git_snapshot.repo_root, c.hash)
+			state.status = 'Commit ${c.short_hash} — ${c.subject}'
+		}
+	} else if id.starts_with('git_status_') {
+		idx := id[11..].int()
+		if idx >= 0 && idx < state.git_snapshot.status_entries.len {
+			se := state.git_snapshot.status_entries[idx]
+			state.git_selected_status = idx
+			full := '${state.git_snapshot.repo_root}/${se.path}'
+			if state.double_click {
+				state.open_external_path(full)
+			} else {
+				state.status = 'Working tree: ${se.label} ${se.path} (double-click to open)'
+			}
+		}
+	} else if id.starts_with('git_repo_') {
+		idx := id[9..].int()
+		if idx >= 0 && idx < state.git_snapshot.repos.len {
+			state.pick_git_repo(state.git_snapshot.repos[idx])
 		}
 	} else if id.starts_with('search_hit_') {
-		state.open_search_hit(id[11..].int())
+		idx := id[11..].int()
+		if idx >= 0 && idx < state.search_results.len {
+			state.search_sel = idx
+			if state.double_click {
+				state.open_search_hit(idx)
+			} else {
+				state.status = 'Search hit: ${state.search_results[idx].name} (double-click or Enter to open)'
+			}
+		}
 	} else if id.starts_with('ops_cancel_') {
 		job_id := id[11..].int()
 		if state.engine.cancel(job_id) {
@@ -1855,6 +2187,54 @@ fn clamp_next_search_page(mut state app.AppState) {
 fn clamp_prev_search_page(mut state app.AppState) {
 	if state.search_page > 0 {
 		state.search_page--
+	}
+}
+
+fn clamp_next_compare_page(mut state app.AppState) {
+	win := ui.bounds()
+	h := math.max(640.0, win.height)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	rows := compare_page_rows(body_h)
+	total_pages := math.max(1, (state.compare_rows.len + rows - 1) / rows)
+	if state.compare_page + 1 < total_pages {
+		state.compare_page++
+	}
+}
+
+fn clamp_next_git_commit_page(mut state app.AppState) {
+	win := ui.bounds()
+	h := math.max(640.0, win.height)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	rows := git_commit_rows(body_h)
+	total_pages := math.max(1, (state.git_snapshot.commits.len + rows - 1) / rows)
+	if state.git_commit_page + 1 < total_pages {
+		state.git_commit_page++
+	}
+}
+
+fn sync_git_commit_page(mut state app.AppState) {
+	mut idx := 0
+	for i, c in state.git_snapshot.commits {
+		if c.hash == state.git_selected_commit {
+			idx = i
+			break
+		}
+	}
+	win := ui.bounds()
+	h := math.max(640.0, win.height)
+	body_h := math.max(300.0, h - 95.0)
+	rows := git_commit_rows(body_h)
+	state.git_commit_page = idx / rows
+}
+
+fn clamp_next_git_status_page(mut state app.AppState) {
+	win := ui.bounds()
+	h := math.max(640.0, win.height)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	rows := git_status_rows(body_h)
+	total_pages := math.max(1, (state.git_snapshot.status_entries.len + rows - 1) / rows)
+	if state.git_status_page + 1 < total_pages {
+		state.git_status_page++
 	}
 }
 
@@ -2021,6 +2401,7 @@ fn open_ctx_menu_at(mut state app.AppState, x f64, y f64, w f64, h f64, body_y f
 		.browser { return browser_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
 		.spatial { return spatial_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
 		.graph { return graph_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
+		.compare { return compare_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
 		.search { return search_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
 		.operations { return operations_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
 		.plugins { return plugins_ctx_hit(mut state, x, y, lx, ly, center_w, body_h) }
@@ -2205,6 +2586,9 @@ fn spatial_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_
 }
 
 fn graph_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	if state.graph_view == 'git' {
+		return git_ctx_hit(mut state, x, y, lx, ly, center_w, body_h)
+	}
 	if ly < 56.0 {
 		return false
 	}
@@ -2258,6 +2642,62 @@ fn graph_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w 
 	return true
 }
 
+fn git_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	snap := state.git_snapshot
+	if snap.available {
+		content_y := 94.0
+		content_h := math.max(120.0, body_h - content_y - 10.0)
+		left_w := math.max(300.0, center_w * 0.56)
+		right_x := 10.0 + left_w + 8.0
+		right_w := math.max(220.0, center_w - right_x - 10.0)
+		right_top_h := math.max(140.0, content_h * 0.40)
+		// Commit timeline rows
+		if lx >= 18.0 && lx <= 10.0 + left_w - 8.0 && ly >= content_y + 28.0 {
+			rows := git_commit_rows(body_h)
+			max_page := if snap.commits.len == 0 { 0 } else { (snap.commits.len - 1) / rows }
+			page := math.min(math.max(0, state.git_commit_page), max_page)
+			start_i := page * rows
+			for ri in 0 .. rows {
+				gi := start_i + ri
+				if gi >= snap.commits.len {
+					break
+				}
+				ry := content_y + 28.0 + f64(ri) * 48.0
+				if ly >= ry && ly <= ry + 44.0 {
+					c := snap.commits[gi]
+					state.git_selected_commit = c.hash
+					state.git_commit_files = fs.load_git_commit_files(snap.repo_root, c.hash)
+					state.open_context_menu_for(.git_commit, x, y, c.hash, gi, c.subject, c.short_hash, state.active_pane)
+					return true
+				}
+			}
+		}
+		// Working tree rows
+		if snap.status_entries.len > 0 && lx >= right_x + 6.0 && lx <= right_x + right_w - 6.0 && ly >= content_y + 28.0 && ly <= content_y + right_top_h {
+			st_rows := git_status_rows(body_h)
+			st_max_page := (snap.status_entries.len - 1) / st_rows
+			st_page := math.min(math.max(0, state.git_status_page), st_max_page)
+			st_start := st_page * st_rows
+			for ri in 0 .. st_rows {
+				si := st_start + ri
+				if si >= snap.status_entries.len {
+					break
+				}
+				ry := content_y + 28.0 + f64(ri) * 22.0
+				if ly >= ry && ly <= ry + 20.0 {
+					se := snap.status_entries[si]
+					state.git_selected_status = si
+					full := '${snap.repo_root}/${se.path}'
+					state.open_context_menu_for(.git_status, x, y, full, si, se.path, se.code, state.active_pane)
+					return true
+				}
+			}
+		}
+	}
+	state.open_context_menu_for(.git_blank, x, y, snap.repo_root, -1, snap.repo_name, '', state.active_pane)
+	return true
+}
+
 fn search_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
 	if ly < 106.0 {
 		return false
@@ -2289,11 +2729,35 @@ fn search_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w
 		ry := y_start + f64(gi - offset) * 32.0
 		if lx >= 14.0 && lx <= center_w - 14.0 && ly >= ry && ly <= ry + 28.0 {
 			hit := state.search_results[gi]
+			state.search_sel = gi
 			state.open_context_menu_for(.search_hit, x, y, hit.path, gi, hit.name, '', state.active_pane)
 			return true
 		}
 	}
 	state.open_context_menu_for(.search_blank, x, y, '', -1, '', '', state.active_pane)
+	return true
+}
+
+fn compare_ctx_hit(mut state app.AppState, x f64, y f64, lx f64, ly f64, center_w f64, body_h f64) bool {
+	if ly < 128.0 {
+		return false
+	}
+	rows_cap := compare_page_rows(body_h)
+	total_pages := math.max(1, (state.compare_rows.len + rows_cap - 1) / rows_cap)
+	page := math.max(0, math.min(state.compare_page, total_pages - 1))
+	offset := page * rows_cap
+	end := math.min(state.compare_rows.len, offset + rows_cap)
+	for gi := offset; gi < end; gi++ {
+		ry := 128.0 + f64(gi - offset) * 26.0
+		if lx >= 12.0 && lx <= center_w - 12.0 && ly >= ry && ly <= ry + 24.0 {
+			r := state.compare_rows[gi]
+			target := if r.has_left { r.left_path } else { r.right_path }
+			state.compare_selected = gi
+			state.open_context_menu_for(.compare_row, x, y, target, gi, r.name, r.status, state.active_pane)
+			return true
+		}
+	}
+	state.open_context_menu_for(.compare_blank, x, y, '', -1, '', '', state.active_pane)
 	return true
 }
 
@@ -2385,6 +2849,12 @@ pub fn handle_mouse_button(mut state app.AppState, button int, down bool, x f64,
 				return
 			}
 		}
+		now := time.ticks()
+		state.double_click = (now - state.last_click_ms) <= 450 && math.abs(x - state.last_click_x) <= 6.0 &&
+			math.abs(y - state.last_click_y) <= 6.0
+		state.last_click_ms = now
+		state.last_click_x = x
+		state.last_click_y = y
 	}
 
 	// Left release ends splitter drag and persists layout widths
@@ -2494,12 +2964,29 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 					return
 				}
 			}
+			.l {
+				if state.modal == .none {
+					ui.consume_key()
+					state.open_goto_path_modal()
+					ui.refresh()
+					return
+				}
+			}
+			.s {
+				if ev.shift && state.modal == .none {
+					ui.consume_key()
+					state.swap_panes()
+					ui.refresh()
+					return
+				}
+			}
 			._1 { ui.consume_key(); state.set_mode(.browser); ui.refresh(); return }
 			._2 { ui.consume_key(); state.set_mode(.spatial); ui.refresh(); return }
 			._3 { ui.consume_key(); state.set_mode(.graph); ui.refresh(); return }
 			._4 { ui.consume_key(); state.set_mode(.search); ui.refresh(); return }
 			._5 { ui.consume_key(); state.set_mode(.operations); ui.refresh(); return }
 			._6 { ui.consume_key(); state.set_mode(.plugins); ui.refresh(); return }
+			._7 { ui.consume_key(); state.set_mode(.compare); ui.refresh(); return }
 			else {}
 		}
 	}
@@ -2512,6 +2999,60 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 		match ev.code {
 			.page_up { ui.consume_key(); clamp_prev_search_page(mut state); ui.refresh(); return }
 			.page_down { ui.consume_key(); clamp_next_search_page(mut state); ui.refresh(); return }
+			else {}
+		}
+	}
+	if state.mode == .graph && state.graph_view == 'git' {
+		match ev.code {
+			.page_up {
+				ui.consume_key()
+				if state.git_commit_page > 0 {
+					state.git_commit_page--
+				}
+				ui.refresh()
+				return
+			}
+			.page_down { ui.consume_key(); clamp_next_git_commit_page(mut state); ui.refresh(); return }
+			.up {
+				ui.consume_key()
+				state.move_git_commit(-1)
+				sync_git_commit_page(mut state)
+				ui.refresh()
+				return
+			}
+			.down {
+				ui.consume_key()
+				state.move_git_commit(1)
+				sync_git_commit_page(mut state)
+				ui.refresh()
+				return
+			}
+			.enter {
+				ui.consume_key()
+				if state.git_selected_status >= 0 && state.git_selected_status < state.git_snapshot.status_entries.len {
+					se := state.git_snapshot.status_entries[state.git_selected_status]
+					state.open_external_path('${state.git_snapshot.repo_root}/${se.path}')
+				} else if state.git_selected_commit.len == 0 && state.git_snapshot.commits.len > 0 {
+					state.move_git_commit(1)
+					sync_git_commit_page(mut state)
+				}
+				ui.refresh()
+				return
+			}
+			else {}
+		}
+	}
+	if state.mode == .compare {
+		match ev.code {
+			.page_up {
+				ui.consume_key()
+				if state.compare_page > 0 {
+					state.compare_page--
+				}
+				ui.refresh()
+				return
+			}
+			.page_down { ui.consume_key(); clamp_next_compare_page(mut state); ui.refresh(); return }
 			else {}
 		}
 	}
@@ -2556,15 +3097,48 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 				state.move_selection(page_step, rows, cols)
 			}
 		}
-		.enter { ui.consume_key(); state.activate_selected(state.active_pane) }
+		.enter {
+			ui.consume_key()
+			if state.mode == .search {
+				if state.search_sel >= 0 && state.search_sel < state.search_results.len {
+					state.open_search_hit(state.search_sel)
+				}
+			} else if state.mode == .compare {
+				if state.compare_selected >= 0 && state.compare_selected < state.compare_rows.len {
+					state.compare_open(state.compare_selected)
+				}
+			} else {
+				state.activate_selected(state.active_pane)
+			}
+		}
+		.space {
+			ui.consume_key()
+			if state.mode == .browser || state.mode == .spatial {
+				if sel := state.active_pane_ref().selected_entry() {
+					state.toggle_select_path(sel.path)
+				}
+			}
+		}
+		.home {
+			ui.consume_key()
+			if state.mode == .browser || state.mode == .spatial {
+				state.move_selection(-999999, rows, cols)
+			}
+		}
+		.end {
+			ui.consume_key()
+			if state.mode == .browser || state.mode == .spatial {
+				state.move_selection(999999, rows, cols)
+			}
+		}
+		.delete {
+			ui.consume_key()
+			state.delete_selected_now()
+		}
 		.backspace { ui.consume_key(); state.go_up(state.active_pane) }
 		.tab {
 			ui.consume_key()
-			state.active_pane = if state.active_pane == .left { .right } else { .left }
-			if state.mode == .graph {
-				state.refresh_graph_edges()
-			}
-			state.refresh_preview()
+			state.focus_pane(if state.active_pane == .left { .right } else { .left })
 		}
 		.f2 { ui.consume_key(); state.open_rename_modal() }
 		.f5 { ui.consume_key(); state.enqueue_copy_to_other() }

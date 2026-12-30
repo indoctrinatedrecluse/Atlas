@@ -16,8 +16,9 @@ ATLAS pairs a high-contrast, translucent Neon Graphite workspace with a strictly
 
 ## Scope
 
-- **Dual-pane browsing:** Independent tabs, Grid and List views, multi-selection checkboxes, batch operations, pattern-based batch rename, draggable splitters, and a feature-rich right-click context menu.
-- **Visual workspace modes:** `BROWSER`, `SPATIAL` (balanced storage clusters + proportional size map), `GRAPH` (file imports, symlinks, stem pairs, and duplicate-size links), `SEARCH` (SQLite FTS5 + facet filters + duplicate scan), `OPERATIONS` (async queue + visual Undo/Redo timeline), and `PLUGINS` (capability probes & manifest allowlists).
+- **Dual-pane browsing:** Independent tabs, Grid and List views, multi-selection checkboxes, batch operations, pattern-based batch rename, draggable splitters, clipboard cut/copy/paste with status-bar indicator, `Ctrl+L` Go To Path jumps (including `archive.zip::inner`), pane swap (`Ctrl+Shift+S`), and a feature-rich area-aware right-click context menu.
+- **Standard file-manager clicks & keys:** single-click selects and previews, double-click or `Enter` opens files in the default app and drills into folders/archives, `Delete` removes the selection immediately (undoable), `Space` toggles multi-select, `Home`/`End` jump, and `Ctrl+click` / `Shift+click` handle multi-selection just like Explorer — consistently across Browser, Spatial, Graph, Search, and Compare views.
+- **Visual workspace modes:** `BROWSER`, `SPATIAL` (balanced storage clusters + proportional size map), `GRAPH` (with a `RELATIONS` node-edge canvas **and** the neon `GIT` Matrix: commit timeline lanes, branches, ahead/behind, working tree status, commit diff inspector, multi-repo switching), `COMPARE` (Left vs Right sync matrix with status filters, balance bar, per-row and bulk one-way pushes), `SEARCH` (SQLite FTS5 + facet filters + duplicate scan), `OPERATIONS` (async queue + visual Undo/Redo timeline), and `PLUGINS` (capability probes & manifest allowlists).
 - **In-app media & archive tools:** Pure-V image dimension parsing, syntax-highlighted code preview, `bsdtar` virtual archive browsing/extraction/zipping, Recycle Bin deletion, and SHA-256 verification.
 - **Distribution & updates:** Portable ZIP, Inno Setup Windows installer (shared icon, optional Explorer integration, Control Panel entries), and SHA-256 verified in-place auto-updater via GitHub Releases.
 - **Out of scope:** Built-in cloud sync daemons (delegated to optional `rclone` probing), arbitrary un-sandboxed script execution, and modifying OS system directories without explicit user action.
@@ -40,7 +41,7 @@ flowchart TB
     subgraph UI["Presentation Layer  ·  V UI / gg / Sokol"]
         SHELL["ui_shell/shell.v<br/>Topbar · Sidebar · Inspector · About · Modals"]
         BROW["ui_shell/browser.v<br/>Dual Panes · Grid/List · Multi-Select · Splitters"]
-        MODES["ui_shell/modes.v<br/>Spatial · Graph · Search · Ops Timeline · Plugins"]
+        MODES["ui_shell/modes.v<br/>Spatial · Graph · Compare · Search · Ops Timeline · Plugins"]
         EXT["context_menu.v · syntax.v · cyber_widgets.v<br/>Context Menu · Code Highlight · Vector Gauges"]
     end
 

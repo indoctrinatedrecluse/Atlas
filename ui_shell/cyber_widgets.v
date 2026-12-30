@@ -183,6 +183,21 @@ pub fn mode_icon(id string, mode domain.AppMode, frame ui.Rect, color u32) ui.El
 				ui.path_close(),
 			]
 		}
+		.compare {
+			// Two opposing sync arrows
+			[
+				ui.path_move_to(1.5, h * 0.32),
+				ui.path_line_to(w - 4.0, h * 0.32),
+				ui.path_move_to(w - 7.0, h * 0.14),
+				ui.path_line_to(w - 1.5, h * 0.32),
+				ui.path_line_to(w - 7.0, h * 0.50),
+				ui.path_move_to(w - 1.5, h * 0.68),
+				ui.path_line_to(4.0, h * 0.68),
+				ui.path_move_to(7.0, h * 0.50),
+				ui.path_line_to(1.5, h * 0.68),
+				ui.path_line_to(7.0, h * 0.86),
+			]
+		}
 	}
 	return ui.shape(id, frame, path, ui.ShapeStyle{
 		stroke:       color

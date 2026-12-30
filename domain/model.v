@@ -2,11 +2,12 @@ module domain
 
 import time
 
-// AppMode matches the six top-level modes defined in the ATLAS dossier (§2.1).
+// AppMode enumerates the top-level workspace modes of the ATLAS shell.
 pub enum AppMode {
 	browser
 	spatial
 	graph
+	compare
 	search
 	operations
 	plugins
@@ -17,6 +18,7 @@ pub fn (m AppMode) label() string {
 		.browser { 'BROWSER' }
 		.spatial { 'SPATIAL' }
 		.graph { 'GRAPH' }
+		.compare { 'COMPARE' }
 		.search { 'SEARCH' }
 		.operations { 'OPERATIONS' }
 		.plugins { 'PLUGINS' }
@@ -28,6 +30,7 @@ pub fn (m AppMode) id() string {
 		.browser { 'mode_browser' }
 		.spatial { 'mode_spatial' }
 		.graph { 'mode_graph' }
+		.compare { 'mode_compare' }
 		.search { 'mode_search' }
 		.operations { 'mode_operations' }
 		.plugins { 'mode_plugins' }
@@ -38,6 +41,7 @@ pub const all_modes = [
 	AppMode.browser,
 	.spatial,
 	.graph,
+	.compare,
 	.search,
 	.operations,
 	.plugins,
@@ -227,4 +231,70 @@ pub:
 	to_path   string
 	kind      EdgeKind
 	detail    string
+}
+
+// GitCommit represents one commit in the repository timeline with its rendered lane.
+pub struct GitCommit {
+pub mut:
+	hash         string
+	short_hash   string
+	author       string
+	rel_time     string
+	subject      string
+	parents      []string
+	refs         []string
+	lane         int
+	active_lanes int
+	files        int
+	insertions   int
+	deletions    int
+}
+
+pub struct GitStatusEntry {
+pub:
+	path  string
+	code  string
+	label string
+	index u8
+	work  u8
+}
+
+pub struct GitBranch {
+pub:
+	name    string
+	current bool
+	remote  bool
+	upstream string
+}
+
+pub struct GitCommitFile {
+pub mut:
+	path      string
+	status    string
+	additions int
+	deletions int
+}
+
+pub struct GitSnapshot {
+pub mut:
+	available      bool
+	git_bin        string
+	repo_root      string
+	repo_name      string
+	branch         string
+	detached       bool
+	upstream       string
+	ahead          int
+	behind         int
+	remote_url     string
+	head_hash      string
+	staged         int
+	modified       int
+	untracked      int
+	conflicted     int
+	status_entries []GitStatusEntry
+	branches       []GitBranch
+	commits        []GitCommit
+	repos          []string
+	message        string
 }

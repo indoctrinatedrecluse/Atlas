@@ -9,7 +9,7 @@
 ;   - Uninstaller executable
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "1.0.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "indoctrinatedrecluse"
@@ -65,6 +65,7 @@ Source: "{#SourceDistDir}\atlas_native.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#SourceDistDir}\assets\cyber_bg.jpg"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#SourceDistDir}\assets\atlas_icon.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#SourceDistDir}\assets\atlas.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "{#SourceDistDir}\assets\atlas_cursor.cur"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#SourceDistDir}\plugins\manifests\*"; DestDir: "{app}\plugins\manifests"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDistDir}\RELEASE.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme skipifsourcedoesntexist
 

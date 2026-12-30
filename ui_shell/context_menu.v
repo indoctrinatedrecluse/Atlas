@@ -395,6 +395,105 @@ fn plugins_items(_state &app.AppState, p Palette) []CtxItem {
 	return items
 }
 
+fn compare_row_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	if state.ctx_index < 0 || state.ctx_index >= state.compare_rows.len {
+		return compare_items(state, p)
+	}
+	r := state.compare_rows[state.ctx_index]
+	items << ctx_item('ctx_cmp_open', 'Open ${r.name} in Browser', 'Enter', p.yellow)
+	if r.status != 'sync' && r.has_left {
+		items << ctx_item('ctx_cmp_push_l', 'Push LEFT -> RIGHT (Overwrite)', '', p.cyan)
+	}
+	if r.status != 'sync' && r.has_right {
+		items << ctx_item('ctx_cmp_push_r', 'Push RIGHT -> LEFT (Overwrite)', '', p.magenta)
+	}
+	items << ctx_sep('ctx_cmp_copy_l', 'Copy Left Path', '', p.ink_muted)
+	if r.has_right {
+		items << ctx_item('ctx_cmp_copy_r', 'Copy Right Path', '', p.ink_muted)
+	}
+	if r.has_left {
+		items << ctx_sep('ctx_cmp_reveal_l', 'Reveal Left in Explorer', '', p.ink_muted)
+	}
+	if r.has_right {
+		items << ctx_item('ctx_cmp_reveal_r', 'Reveal Right in Explorer', '', p.ink_muted)
+	}
+	items << ctx_sep('ctx_cmp_swap', 'Swap Left / Right Panes', 'Ctrl+Shift+S', p.cyan)
+	items << ctx_item('ctx_cmp_rescan', 'Recalculate Comparison', '', p.green)
+	return items
+}
+
+fn compare_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_cmp_push_all_l', 'Push All LEFT -> RIGHT (Overwrite)', '', p.cyan)
+	items << ctx_item('ctx_cmp_push_all_r', 'Push All RIGHT -> LEFT (Overwrite)', '', p.magenta)
+	items << ctx_sep('ctx_cmp_swap', 'Swap Left / Right Panes', 'Ctrl+Shift+S', p.yellow)
+	items << ctx_item('ctx_cmp_rescan', 'Recalculate Comparison', '', p.green)
+	items << ctx_sep('ctx_mode_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	items << ctx_item('ctx_select_all', 'Select All in Active Pane', 'Ctrl+A', p.ink)
+	items << ctx_item('ctx_pin', 'Pin Folder to Workspaces', '', p.yellow)
+	items << ctx_sep('ctx_term', 'Open ${term_label(state)} Here', '', p.cyan)
+	items << ctx_item('ctx_reveal_dir', 'Reveal Folder in Explorer', '', p.ink_muted)
+	return items
+}
+
+fn git_commit_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_git_copy_hash', 'Copy Commit Hash', '', p.yellow)
+	items << ctx_item('ctx_git_copy_subject', 'Copy Commit Subject', '', p.ink)
+	items << ctx_item('ctx_git_copy_summary', 'Copy Commit Summary', '', p.ink_muted)
+	items << ctx_sep('ctx_git_clear', 'Clear Commit Selection', '', p.ink_muted)
+	items << ctx_item('ctx_git_refresh', 'Refresh Repository', '', p.cyan)
+	items << ctx_item('ctx_git_relations', 'Switch to Relationships View', '', p.magenta)
+	items << ctx_sep('ctx_git_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	items << ctx_item('ctx_git_term', 'Open ${term_label(state)} in Repo', '', p.cyan)
+	items << ctx_item('ctx_git_reveal_dir', 'Reveal Repo in Explorer', '', p.ink_muted)
+	return items
+}
+
+fn git_status_items(state &app.AppState, p Palette) []CtxItem {
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_git_status_open', 'Open in Browser', 'Enter', p.yellow)
+	items << ctx_item('ctx_git_status_default', 'Open in Default App', '', p.ink)
+	items << ctx_item('ctx_git_status_vscode', 'Open in VS Code', '', p.cyan)
+	items << ctx_item('ctx_git_status_reveal', 'Reveal in Explorer', '', p.ink_muted)
+	items << ctx_sep('ctx_copy_path', 'Copy Full Path', '', p.ink_muted)
+	items << ctx_item('ctx_git_status_copy_rel', 'Copy Relative Path', '', p.ink_muted)
+	items << ctx_sep('ctx_git_clear', 'Clear Commit Selection', '', p.ink_muted)
+	items << ctx_item('ctx_git_refresh', 'Refresh Repository', '', p.green)
+	items << ctx_item('ctx_git_relations', 'Switch to Relationships View', '', p.magenta)
+	items << ctx_sep('ctx_git_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	items << ctx_item('ctx_git_term', 'Open ${term_label(state)} in Repo', '', p.cyan)
+	items << ctx_item('ctx_git_reveal_dir', 'Reveal Repo in Explorer', '', p.ink_muted)
+	return items
+}
+
+fn git_blank_items(state &app.AppState, p Palette) []CtxItem {
+	snap := state.git_snapshot
+	mut items := []CtxItem{}
+	items << ctx_item('ctx_git_refresh', 'Refresh Repository', '', p.green)
+	if snap.available {
+		if snap.branch.len > 0 {
+			items << ctx_item('ctx_git_copy_branch', 'Copy Branch Name (${text_trunc(snap.branch, 18)})', '', p.yellow)
+		}
+		if snap.remote_url.len > 0 {
+			items << ctx_item('ctx_git_copy_remote', 'Copy Remote URL', '', p.cyan)
+		}
+	}
+	items << ctx_sep('ctx_git_relations', 'Switch to Relationships View', '', p.magenta)
+	items << ctx_sep('ctx_mode_browser', 'Switch to Browser Mode', 'Ctrl+1', p.green)
+	items << ctx_item('ctx_select_all', 'Select All in Active Pane', 'Ctrl+A', p.ink)
+	items << ctx_item('ctx_pin', 'Pin Folder to Workspaces', '', p.yellow)
+	if snap.available {
+		items << ctx_sep('ctx_git_term', 'Open ${term_label(state)} in Repo', '', p.cyan)
+		items << ctx_item('ctx_git_reveal_dir', 'Reveal Repo in Explorer', '', p.ink_muted)
+	} else {
+		items << ctx_sep('ctx_term', 'Open ${term_label(state)} Here', '', p.cyan)
+		items << ctx_item('ctx_reveal_dir', 'Reveal Folder in Explorer', '', p.ink_muted)
+	}
+	return items
+}
+
 fn build_ctx_items(state &app.AppState, p Palette) []CtxItem {
 	return match state.ctx_kind {
 		.item, .dock_tile, .spatial_tile, .graph_node { item_items(state, p) }
@@ -419,6 +518,11 @@ fn build_ctx_items(state &app.AppState, p Palette) []CtxItem {
 		}
 		.spatial_blank { spatial_items(state, p) }
 		.graph_blank { graph_items(state, p) }
+		.git_commit { git_commit_items(state, p) }
+		.git_status { git_status_items(state, p) }
+		.git_blank { git_blank_items(state, p) }
+		.compare_row { compare_row_items(state, p) }
+		.compare_blank { compare_items(state, p) }
 		.search_hit { search_hit_items(state, p) }
 		.search_blank { search_items(state, p) }
 		.saved_query { saved_query_items(state, p) }

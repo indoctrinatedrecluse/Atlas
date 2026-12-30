@@ -17,6 +17,7 @@ pub enum ModalKind {
 	rename
 	batch_rename
 	add_tag
+	goto_path
 	command_palette
 }
 
@@ -39,6 +40,11 @@ pub enum CtxKind {
 	spatial_blank
 	graph_node
 	graph_blank
+	git_commit
+	git_status
+	git_blank
+	compare_row
+	compare_blank
 	search_hit
 	search_blank
 	saved_query
@@ -54,6 +60,22 @@ pub:
 	title    string
 	shortcut string
 	group    string
+}
+
+pub struct CompareRow {
+pub:
+	name       string
+	left_path  string
+	right_path string
+	has_left   bool
+	has_right  bool
+	is_dir     bool
+	left_size  i64
+	right_size i64
+	left_mod   i64
+	right_mod  i64
+	status     string // 'sync' | 'left' | 'right' | 'diff'
+	detail     string
 }
 
 pub struct WorkspaceTab {
@@ -132,7 +154,29 @@ pub mut:
 	dup_groups       []ops.DuplicateGroup
 	graph_edges      []domain.GraphEdge
 	graph_cache_path string
+	graph_view       string = 'graph'
+	git_snapshot     domain.GitSnapshot
+	git_cache_key    string
+	git_repo_pick    string
+	git_selected_commit string
+	git_commit_files []domain.GitCommitFile
+	git_commit_page  int
+	git_status_page  int
+	git_selected_status int = -1
+	search_sel       int = -1
+	compare_selected int = -1
+	double_click     bool
+	last_click_ms    i64
+	last_click_x     f64
+	last_click_y     f64
 	spatial_page     int
+	compare_rows     []CompareRow
+	compare_page     int
+	compare_filter   string
+	compare_same     int
+	compare_diff     int
+	compare_left_only  int
+	compare_right_only int
 	archive_summary  string
 	terminal_label   string = 'Terminal'
 	everything       fs.EverythingStatus
@@ -141,6 +185,8 @@ pub mut:
 	dir_stats_cache  map[string]fs.DirStats
 	stats_dirty      bool
 	scanning_active  bool
+	update_check_done   bool
+	update_check_result UpdateCheckResult
 	index_pending    []domain.Entry
 	index_dirty      bool
 	stream_ready     bool
@@ -305,9 +351,12 @@ pub fn palette_commands(state &AppState) []PaletteCommand {
 		PaletteCommand{ id: 'cmd_mode_browser', title: 'Switch to Browser mode (dual-pane)', shortcut: 'Ctrl+1', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_mode_spatial', title: 'Switch to Spatial treemap view', shortcut: 'Ctrl+2', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_mode_graph', title: 'Switch to Graph relationship canvas', shortcut: 'Ctrl+3', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mode_compare', title: 'Switch to Compare / Sync matrix (Left vs Right)', shortcut: 'Ctrl+7', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_mode_search', title: 'Switch to Search & Discovery', shortcut: 'Ctrl+4', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_mode_operations', title: 'Switch to Operations Centre', shortcut: 'Ctrl+5', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_mode_plugins', title: 'Switch to Plugins & Extensions', shortcut: 'Ctrl+6', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_goto_path', title: 'Go to path / folder...', shortcut: 'Ctrl+L', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_swap_panes', title: 'Swap left and right panes', shortcut: 'Ctrl+Shift+S', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_new_tab', title: 'Open new workspace tab', shortcut: 'Ctrl+T', group: 'TAB' },
 		PaletteCommand{ id: 'cmd_toggle_view', title: 'Toggle Grid / List view in active pane', shortcut: 'Ctrl+G', group: 'VIEW' },
 		PaletteCommand{ id: 'cmd_pin_dir', title: 'Pin active folder to Workspaces', shortcut: '', group: 'NAV' },
@@ -416,7 +465,10 @@ pub fn (mut s AppState) set_mode(mode domain.AppMode) {
 	}
 	s.mode = mode
 	if mode == .graph {
-		s.refresh_graph_edges()
+		s.refresh_graph_context()
+	}
+	if mode == .compare {
+		s.refresh_compare()
 	}
 }
 
@@ -490,6 +542,8 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 	s.clear_selection()
 	s.preview_cache_key = ''
 	s.graph_cache_path = ''
+	s.graph_view = 'graph'
+	s.reset_git_context()
 	s.spatial_page = 0
 	if use_demo {
 		mem := fs.new_demo_memory_fs()
@@ -555,7 +609,7 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 pub fn (mut s AppState) open_external_path(raw_path string) {
 	clean := raw_path.replace('\\', '/')
 	if clean.len == 0 || !os.exists(clean) {
-		s.status = 'Dropped path does not exist: ${clean}'
+		s.status = 'Path does not exist: ${clean}'
 		return
 	}
 	if s.using_demo {
@@ -569,7 +623,7 @@ pub fn (mut s AppState) open_external_path(raw_path string) {
 		s.select_by_path(clean)
 	}
 	s.set_mode(.browser)
-	s.status = 'Opened dropped path: ${clean}'
+	s.status = 'Opened path: ${clean}'
 }
 
 pub fn (mut s AppState) active_pane_mut() &PaneState {
@@ -611,8 +665,9 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 		if side == s.active_pane {
 			s.spatial_page = 0
 			s.preview_hash = ''
+			s.reset_git_context()
 			if s.mode == .graph {
-				s.refresh_graph_edges()
+				s.refresh_graph_context()
 			}
 			s.refresh_preview()
 		}
@@ -691,8 +746,9 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	}
 	if side == s.active_pane {
 		s.preview_hash = ''
+		s.reset_git_context()
 		if s.mode == .graph {
-			s.refresh_graph_edges()
+			s.refresh_graph_context()
 		}
 		s.refresh_preview()
 	}
@@ -802,8 +858,131 @@ pub fn (mut s AppState) refresh_graph_edges() {
 	}
 }
 
+pub fn (mut s AppState) reset_git_context() {
+	s.git_cache_key = ''
+	s.git_repo_pick = ''
+	s.git_selected_commit = ''
+	s.git_commit_files = []
+	s.git_commit_page = 0
+	s.git_status_page = 0
+	s.git_selected_status = -1
+}
+
+pub fn (mut s AppState) refresh_graph_context() {
+	if s.graph_view == 'git' {
+		s.refresh_git_view(false)
+	} else {
+		s.refresh_graph_edges()
+	}
+}
+
+pub fn (mut s AppState) refresh_git_view(force bool) {
+	pane := s.active_pane_ref()
+	key := '${pane.path}|${s.git_repo_pick}'
+	if !force && s.git_cache_key == key && s.git_snapshot.git_bin.len > 0 {
+		return
+	}
+	s.git_cache_key = key
+	if s.using_demo {
+		s.git_snapshot = domain.GitSnapshot{
+			message: 'Git Matrix is available for local disk folders — Demo MemoryFS is virtual.'
+		}
+		s.git_selected_commit = ''
+		s.git_commit_files = []
+		return
+	}
+	s.git_snapshot = fs.scan_git_view(pane.path, s.git_repo_pick)
+	if s.git_selected_commit.len > 0 {
+		mut still := false
+		for c in s.git_snapshot.commits {
+			if c.hash == s.git_selected_commit {
+				still = true
+				break
+			}
+		}
+		if still {
+			s.git_commit_files = fs.load_git_commit_files(s.git_snapshot.repo_root, s.git_selected_commit)
+		} else {
+			s.git_selected_commit = ''
+			s.git_commit_files = []
+		}
+	}
+	if s.git_selected_status >= s.git_snapshot.status_entries.len {
+		s.git_selected_status = -1
+	}
+}
+
+pub fn (mut s AppState) switch_graph_view(view string) {
+	if s.graph_view == view {
+		return
+	}
+	s.graph_view = view
+	if view == 'git' {
+		s.git_cache_key = ''
+		s.refresh_git_view(true)
+		s.status = 'Git Matrix — ${if s.git_snapshot.available { s.git_snapshot.repo_name } else { 'no repository' }}'
+	} else {
+		s.refresh_graph_edges()
+		s.status = 'Relation Graph — ${s.graph_edges.len} edge(s) mapped.'
+	}
+}
+
+pub fn (mut s AppState) select_git_commit(hash string) {
+	if s.git_selected_commit == hash {
+		s.git_selected_commit = ''
+		s.git_commit_files = []
+		s.status = 'Commit selection cleared.'
+		return
+	}
+	s.git_selected_commit = hash
+	s.git_commit_files = fs.load_git_commit_files(s.git_snapshot.repo_root, hash)
+	hshort := if hash.len > 7 { hash[..7] } else { hash }
+	s.status = 'Commit ${hshort} — ${s.git_commit_files.len} file(s) changed.'
+}
+
+// move_git_commit steps the commit inspector selection up/down the timeline.
+pub fn (mut s AppState) move_git_commit(delta int) {
+	commits := s.git_snapshot.commits
+	if commits.len == 0 {
+		return
+	}
+	mut cur := -1
+	for i, c in commits {
+		if c.hash == s.git_selected_commit {
+			cur = i
+			break
+		}
+	}
+	mut next := cur + delta
+	if cur < 0 {
+		next = 0
+	}
+	if next < 0 {
+		next = 0
+	}
+	if next >= commits.len {
+		next = commits.len - 1
+	}
+	s.git_selected_commit = commits[next].hash
+	s.git_commit_files = fs.load_git_commit_files(s.git_snapshot.repo_root, commits[next].hash)
+	s.status = 'Commit ${commits[next].short_hash} — ${commits[next].subject}'
+}
+
+pub fn (mut s AppState) pick_git_repo(root string) {
+	s.git_repo_pick = root
+	s.git_cache_key = ''
+	s.git_selected_commit = ''
+	s.git_commit_files = []
+	s.git_commit_page = 0
+	s.git_status_page = 0
+	s.git_selected_status = -1
+	s.refresh_git_view(true)
+	s.status = 'Git Matrix — ${s.git_snapshot.repo_name}'
+}
+
 pub fn (mut s AppState) reload_both() {
 	s.graph_cache_path = ''
+	s.git_cache_key = ''
 	s.preview_cache_key = ''
 	lp := s.left.path
 	rp := s.right.path
@@ -852,6 +1031,7 @@ pub fn (mut s AppState) apply_filter(side domain.PaneSide) {
 		}
 	}
 	recompute_pane_cache(mut pane, s.show_hidden)
+	s.refresh_compare()
 }
 
 fn recompute_pane_cache(mut pane PaneState, show_hidden bool) {
@@ -945,11 +1125,77 @@ pub fn (mut s AppState) activate_selected(side domain.PaneSide) {
 		s.navigate(side, '${entry.path}::', true)
 	} else if entry.kind == .symlink && entry.target.len > 0 {
 		s.navigate(side, entry.target, true)
+	} else if !s.using_demo && os.exists(entry.path) {
+		// Standard file-manager double-click / Enter behavior: open with OS default app.
+		s.inspector_tab = .preview
+		s.refresh_preview()
+		msg := fs.open_default_app(entry.path) or {
+			s.status = 'Open failed: ${err.msg()}'
+			return
+		}
+		s.status = msg
 	} else {
 		s.inspector_tab = .preview
 		s.refresh_preview()
 		s.status = 'Inspecting ${entry.name} (${domain.format_bytes(entry.size)})'
 	}
+}
+
+// activate_path selects a path in its pane (when present) and activates it.
+pub fn (mut s AppState) activate_path(side domain.PaneSide, path string, fallback_dir bool) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	for i, e in pane.filtered {
+		if e.path == path {
+			s.select_row(side, i)
+			s.activate_selected(side)
+			return
+		}
+	}
+	if fallback_dir {
+		s.navigate(side, path, true)
+	} else {
+		s.open_path_default(path)
+	}
+}
+
+// focus_pane switches the active pane and refreshes graph/git context when it changes.
+pub fn (mut s AppState) focus_pane(side domain.PaneSide) {
+	if s.active_pane != side {
+		s.active_pane = side
+		if s.mode == .graph {
+			s.reset_git_context()
+			s.refresh_graph_context()
+		}
+	}
+	s.refresh_preview()
+}
+
+// delete_selected_now immediately deletes the selection (Windows Delete key behavior).
+pub fn (mut s AppState) delete_selected_now() {
+	items := s.active_selected_entries()
+	if items.len == 0 {
+		s.status = 'Nothing selected to delete.'
+		return
+	}
+	if s.using_demo {
+		s.status = 'Delete is disabled on Demo MemoryFS — switch to LocalFS.'
+		return
+	}
+	mut job_ids := []int{}
+	for e in items {
+		job := s.engine.enqueue(.delete, e.path, '', .skip)
+		job_ids << job.id
+	}
+	mut deleted := 0
+	for jid in job_ids {
+		res := s.engine.run_job_by_id(jid, mut s.provider) or { continue }
+		if res.status == .completed {
+			deleted++
+		}
+	}
+	s.clear_selection()
+	s.reload_both()
+	s.status = 'Deleted ${deleted} item(s).'
 }
 
 pub fn (mut s AppState) go_up(side domain.PaneSide) {
@@ -1058,6 +1304,12 @@ pub fn (mut s AppState) open_add_tag_modal() {
 	s.status = 'Add tag to "${entry.name}"'
 }
 
+pub fn (mut s AppState) open_goto_path_modal() {
+	s.modal = .goto_path
+	s.modal_input = s.active_pane_ref().path
+	s.status = 'Enter a folder or file path to jump to (supports archive.zip::inner).'
+}
+
 pub fn (mut s AppState) open_palette() {
 	s.modal = .command_palette
 	s.palette_query = ''
@@ -1112,6 +1364,58 @@ pub fn (mut s AppState) confirm_modal(input string) {
 			s.reload_both()
 			s.select_by_path(dst)
 			s.status = 'Renamed to "${trimmed}" (#${job.id})'
+		}
+		.goto_path {
+			if trimmed.len == 0 {
+				s.status = 'Path cannot be empty.'
+				return
+			}
+			mut raw := trimmed
+			sq := "'"
+			if (raw.starts_with('"') && raw.ends_with('"')) || (raw.starts_with(sq) && raw.ends_with(sq)) {
+				raw = raw[1..raw.len - 1].trim_space()
+			}
+			if raw.len == 0 {
+				return
+			}
+			if raw == '~' || raw.starts_with('~/') || raw.starts_with('~\\') {
+				raw = os.home_dir().replace('\\', '/') + raw[1..]
+			}
+			clean := raw.replace('\\', '/')
+			if clean.contains('::') {
+				arc := clean.all_before('::')
+				if !s.provider.exists(arc) && !os.exists(arc) {
+					s.status = 'Archive not found: ${arc}'
+					return
+				}
+				s.navigate(s.active_pane, clean, true)
+				s.set_mode(.browser)
+				s.close_modal()
+				s.status = 'Jumped inside archive: ${clean}'
+				return
+			}
+			if !s.provider.exists(clean) && !os.exists(clean) {
+				s.status = 'Path not found: ${clean}'
+				return
+			}
+			mut dir := clean
+			mut select_path := ''
+			mut is_dir := os.is_dir(clean)
+			if st := s.provider.stat(clean) {
+				is_dir = st.kind == .dir
+			}
+			if !is_dir {
+				dir = domain.parent_path(clean)
+				select_path = clean
+			}
+			s.navigate(s.active_pane, dir, true)
+			if select_path.len > 0 {
+				s.select_by_path(select_path)
+			}
+			s.set_mode(.browser)
+			s.close_modal()
+			s.status = 'Navigated to ${dir}'
+			return
 		}
 		.add_tag {
 			entry := s.active_pane_ref().selected_entry() or {
@@ -1219,7 +1523,17 @@ pub fn (mut s AppState) tick() bool {
 		s.stream_entries = []domain.Entry{}
 		s.stream_ready = false
 	}
+	got_update := s.update_check_done
+	mut update_res := UpdateCheckResult{}
+	if got_update {
+		update_res = s.update_check_result
+		s.update_check_done = false
+	}
 	s.scan_mu.unlock()
+	if got_update && update_res.available {
+		s.status = 'Update v${update_res.latest_ver} available — Ctrl+K: "Check for ATLAS updates".'
+		changed = true
+	}
 	if got_stream {
 		mut target_pane := if st_side == .left { &s.left } else { &s.right }
 		if target_pane.path == st_path && st_entries.len > target_pane.entries.len {
@@ -1364,6 +1678,23 @@ pub fn (mut s AppState) check_updates() {
 	repo := if env_repo.len > 0 { env_repo } else { 'indoctrinatedrecluse/Atlas' }
 	res := check_for_update(repo)
 	s.status = res.message
+}
+
+// start_auto_update_check runs one release-manifest check off the UI thread at app open.
+// Only an available update is surfaced (via tick); up-to-date/offline stays silent.
+pub fn (mut s AppState) start_auto_update_check() {
+	if s.using_demo {
+		return
+	}
+	env_repo := os.getenv('ATLAS_REPO').trim_space()
+	repo := if env_repo.len > 0 { env_repo } else { 'indoctrinatedrecluse/Atlas' }
+	spawn fn (mut st AppState, slug string) {
+		res := check_for_update(slug)
+		st.scan_mu.lock()
+		st.update_check_result = res
+		st.update_check_done = true
+		st.scan_mu.unlock()
+	}(mut s, repo)
 }
 
 pub fn (mut s AppState) open_url(url string) {
@@ -1624,6 +1955,7 @@ pub fn (mut s AppState) run_everything_search(query string) {
 }
 
 pub fn (mut s AppState) run_search(query string) {
+	s.search_sel = -1
 	s.search_query = query
 	s.search_page = 0
 	q := query.trim_space().to_lower()
@@ -1797,4 +2129,231 @@ pub fn (mut s AppState) refresh_preview() {
 		return
 	}
 	s.preview_text = 'Binary preview pending Phase 2 provider\n\nFile: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nType: ${domain.kind_badge(entry)}'
+}
+
+
+// ── Compare / Sync Matrix ─────────────────────────────────────────────────
+
+// refresh_compare rebuilds the left-vs-right diff rows while COMPARE mode is active.
+pub fn (mut s AppState) refresh_compare() {
+	if s.mode != .compare {
+		return
+	}
+	mut right_map := map[string]domain.Entry{}
+	for e in s.right.filtered {
+		right_map[e.name.to_lower()] = e
+	}
+	mut seen := map[string]bool{}
+	mut rows := []CompareRow{}
+	mut same_n := 0
+	mut diff_n := 0
+	mut lo_n := 0
+	mut ro_n := 0
+	for le in s.left.filtered {
+		key := le.name.to_lower()
+		seen[key] = true
+		if re := right_map[key] {
+			mut st := 'sync'
+			mut detail := ''
+			if le.kind != re.kind {
+				st = 'diff'
+				detail = 'KIND ${le.kind} vs ${re.kind}'
+			} else if le.kind != .dir {
+				if le.size != re.size {
+					st = 'diff'
+					detail = 'SIZE ${domain.format_bytes(le.size)} vs ${domain.format_bytes(re.size)}'
+				} else if le.modified > re.modified + 2 {
+					st = 'diff'
+					detail = 'L NEWER'
+				} else if re.modified > le.modified + 2 {
+					st = 'diff'
+					detail = 'R NEWER'
+				}
+			}
+			if st == 'diff' {
+				diff_n++
+			} else {
+				same_n++
+			}
+			rows << CompareRow{
+				name:       le.name
+				left_path:  le.path
+				right_path: re.path
+				has_left:   true
+				has_right:  true
+				is_dir:     le.kind == .dir || re.kind == .dir
+				left_size:  le.size
+				right_size: re.size
+				left_mod:   le.modified
+				right_mod:  re.modified
+				status:     st
+				detail:     detail
+			}
+		} else {
+			lo_n++
+			rows << CompareRow{
+				name:      le.name
+				left_path: le.path
+				has_left:  true
+				is_dir:    le.kind == .dir
+				left_size: le.size
+				left_mod:  le.modified
+				status:    'left'
+				detail:    if le.kind == .dir { 'DIR' } else { domain.format_bytes(le.size) }
+			}
+		}
+	}
+	for re in s.right.filtered {
+		key := re.name.to_lower()
+		if seen[key] {
+			continue
+		}
+		ro_n++
+		rows << CompareRow{
+			name:       re.name
+			right_path: re.path
+			has_right:  true
+			is_dir:     re.kind == .dir
+			right_size: re.size
+			right_mod:  re.modified
+			status:     'right'
+			detail:     if re.kind == .dir { 'DIR' } else { domain.format_bytes(re.size) }
+		}
+	}
+	rows.sort_with_compare(fn (a &CompareRow, b &CompareRow) int {
+		al := a.name.to_lower()
+		bl := b.name.to_lower()
+		return if al < bl { -1 } else if al > bl { 1 } else { 0 }
+	})
+	if s.compare_filter.len > 0 {
+		rows = rows.filter(it.status == s.compare_filter)
+	}
+	s.compare_rows = rows
+	s.compare_selected = -1
+	s.compare_same = same_n
+	s.compare_diff = diff_n
+	s.compare_left_only = lo_n
+	s.compare_right_only = ro_n
+	s.compare_page = 0
+}
+
+pub fn (mut s AppState) set_compare_filter(status string) {
+	s.compare_filter = if s.compare_filter == status { '' } else { status }
+	s.refresh_compare()
+}
+
+// compare_push copies one differing row from one pane to the other with overwrite.
+pub fn (mut s AppState) compare_push(idx int, left_to_right bool) {
+	if idx < 0 || idx >= s.compare_rows.len {
+		return
+	}
+	r := s.compare_rows[idx]
+	mut src := r.left_path
+	mut dst := domain.normalize_join(s.right.path, r.name)
+	mut dir_lbl := 'LEFT -> RIGHT'
+	if !left_to_right {
+		src = r.right_path
+		dst = domain.normalize_join(s.left.path, r.name)
+		dir_lbl = 'RIGHT -> LEFT'
+	}
+	if src.len == 0 {
+		s.status = 'No source entry for ${r.name}.'
+		return
+	}
+	if dst.contains('::') || src.contains('::') {
+		s.status = 'Sync requires local folders (virtual archives are read-only).'
+		return
+	}
+	job := s.engine.enqueue(.copy, src, dst, .overwrite)
+	if res := s.engine.run_job_by_id(job.id, mut s.provider) {
+		if res.status == .completed {
+			s.reload_both()
+			s.status = 'Synced ${r.name} ${dir_lbl} (#${job.id})'
+		} else {
+			s.status = 'Sync failed for ${r.name}: ${res.message}'
+		}
+	}
+}
+
+// compare_sync_missing pushes every left-only/right-only/different row in one direction.
+pub fn (mut s AppState) compare_sync_missing(left_to_right bool) {
+	if s.compare_rows.len == 0 {
+		s.status = 'Nothing to compare.'
+		return
+	}
+	mut pushed := 0
+	mut failed := 0
+	for r in s.compare_rows {
+		need := if left_to_right {
+			r.has_left && (!r.has_right || r.status == 'diff')
+		} else {
+			r.has_right && (!r.has_left || r.status == 'diff')
+		}
+		if !need {
+			continue
+		}
+		mut src := r.left_path
+		mut dst := domain.normalize_join(s.right.path, r.name)
+		if !left_to_right {
+			src = r.right_path
+			dst = domain.normalize_join(s.left.path, r.name)
+		}
+		if src.len == 0 || dst.contains('::') || src.contains('::') {
+			failed++
+			continue
+		}
+		job := s.engine.enqueue(.copy, src, dst, .overwrite)
+		if res := s.engine.run_job_by_id(job.id, mut s.provider) {
+			if res.status == .completed {
+				pushed++
+			} else {
+				failed++
+			}
+		} else {
+			failed++
+		}
+	}
+	if pushed > 0 {
+		s.reload_both()
+	}
+	dir_lbl := if left_to_right { 'LEFT -> RIGHT' } else { 'RIGHT -> LEFT' }
+	if pushed == 0 && failed == 0 {
+		s.status = 'Already in sync ${dir_lbl} (nothing to push).'
+	} else if failed > 0 {
+		s.status = 'Synced ${pushed} item(s) ${dir_lbl}, ${failed} failed.'
+	} else {
+		s.status = 'Synced ${pushed} item(s) ${dir_lbl}.'
+	}
+}
+
+// compare_open jumps to a compare row's entry in Browser mode.
+pub fn (mut s AppState) compare_open(idx int) {
+	if idx < 0 || idx >= s.compare_rows.len {
+		return
+	}
+	r := s.compare_rows[idx]
+	if r.has_left {
+		s.active_pane = .left
+		s.navigate(.left, domain.parent_path(r.left_path), true)
+		s.select_by_path(r.left_path)
+	} else if r.has_right {
+		s.active_pane = .right
+		s.navigate(.right, domain.parent_path(r.right_path), true)
+		s.select_by_path(r.right_path)
+	}
+	s.set_mode(.browser)
+	s.status = 'Opened ${r.name}'
+}
+
+// swap_panes exchanges the left and right panes in place.
+pub fn (mut s AppState) swap_panes() {
+	tmp := s.left
+	s.left = s.right
+	s.right = tmp
+	s.active_pane = if s.active_pane == .left { .right } else { .left }
+	s.sync_active_tab()
+	s.preview_hash = ''
+	s.refresh_preview()
+	s.refresh_compare()
+	s.status = 'Swapped left and right panes.'
 }

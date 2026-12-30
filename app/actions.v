@@ -25,6 +25,37 @@ pub fn (mut s AppState) toggle_select_path(path string) {
 	s.status = '${s.selected_paths.len} item(s) selected.'
 }
 
+// click_row implements Windows Explorer click semantics: plain selects, Ctrl toggles,
+// Shift extends the range from the previous anchor.
+pub fn (mut s AppState) click_row(side domain.PaneSide, idx int, ctrl bool, shift bool) {
+	n := if side == .left { s.left.filtered.len } else { s.right.filtered.len }
+	if idx < 0 || idx >= n {
+		return
+	}
+	target_path := if side == .left { s.left.filtered[idx].path } else { s.right.filtered[idx].path }
+	if ctrl {
+		s.active_pane = side
+		s.toggle_select_path(target_path)
+		mut pane := if side == .left { &s.left } else { &s.right }
+		pane.selected_idx = idx
+		pane.selected_path = target_path
+		s.preview_hash = ''
+		s.refresh_preview()
+		return
+	}
+	if shift {
+		s.active_pane = side
+		s.select_range_to(side, idx)
+		mut pane := if side == .left { &s.left } else { &s.right }
+		pane.selected_idx = idx
+		pane.selected_path = target_path
+		s.preview_hash = ''
+		s.refresh_preview()
+		return
+	}
+	s.select_row(side, idx)
+}
+
 pub fn (mut s AppState) select_range_to(side domain.PaneSide, target_idx int) {
 	pane := if side == .left { &s.left } else { &s.right }
 	if target_idx < 0 || target_idx >= pane.filtered.len {
@@ -673,6 +704,7 @@ pub fn (mut s AppState) set_search_facet(facet string) {
 }
 
 pub fn (mut s AppState) run_search_with_facets(query string) {
+	s.search_sel = -1
 	s.search_query = query
 	mut exts := []string{}
 	mut min_sz := i64(0)
