@@ -1,5 +1,13 @@
 # ATLAS
 
+![V](https://img.shields.io/badge/V-0.5.x-5D41B8?style=flat-square&logo=v&logoColor=white)
+![V UI](https://img.shields.io/badge/V_UI-gg_%2F_Sokol-00E5FF?style=flat-square)
+![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5_%2B_WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Platform](https://img.shields.io/badge/Windows-x64-FCEE0A?style=flat-square&logo=windows&logoColor=black)
+![Build](https://img.shields.io/badge/MSVC-x64_Release-5C2D91?style=flat-square)
+![Installer](https://img.shields.io/badge/Inno_Setup-6-FF2A85?style=flat-square)
+![License](https://img.shields.io/badge/License-Apache_2.0-1DE9B6?style=flat-square)
+
 A next-generation, cyberpunk-inspired dual-pane native desktop file manager built in **V** and **V UI**.
 
 ## Project Brief
