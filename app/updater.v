@@ -4,7 +4,7 @@ import json2
 import os
 import fs
 
-pub const app_version = '1.0.1'
+pub const app_version = '1.0.2'
 
 pub struct UpdateManifest {
 pub:
@@ -149,13 +149,22 @@ pub fn check_for_update(repo_slug string) UpdateCheckResult {
 			message:        'Unable to reach release manifest (no published release yet or offline).'
 		}
 	}
-	manifest := parse_update_manifest(body) or {
+	mut manifest := parse_update_manifest(body) or {
 		return UpdateCheckResult{
 			available:      false
 			current_ver:    app_version
 			installed_mode: installed
 			install_dir:    install_dir
 			message:        'Invalid update manifest: ${err.msg()}'
+		}
+	}
+	// If version.json only holds the old 1-line stub, fetch full Markdown notes from GitHub Releases API.
+	if manifest.release_notes.trim_space().len == 0 || !manifest.release_notes.contains('\n') {
+		if api_notes := fetch_release_notes_fallback(curl_bin, slug, manifest.tag) {
+			manifest = UpdateManifest{
+				...manifest
+				release_notes: api_notes
+			}
 		}
 	}
 	newer := compare_semver(app_version, manifest.version) < 0
@@ -208,13 +217,41 @@ pub fn download_and_verify_update(res UpdateCheckResult) !string {
 	return dest
 }
 
-// launch_silent_installer launches the verified Inno Setup updater targeting install_dir.
+struct GhReleaseBody {
+	body string
+}
+
+fn fetch_release_notes_fallback(curl_bin string, slug string, tag string) ?string {
+	if slug.len == 0 || tag.len == 0 {
+		return none
+	}
+	url := 'https://api.github.com/repos/${slug}/releases/tags/${tag}'
+	mut p := os.new_process(curl_bin)
+	p.set_args(['-fsSL', '--max-time', '6', '-H', 'Accept: application/vnd.github+json', url])
+	p.set_redirect_stdio()
+	p.run()
+	body := p.stdout_slurp()
+	p.wait()
+	p.close()
+	if p.code != 0 || body.trim_space().len == 0 {
+		return none
+	}
+	parsed := json2.decode[GhReleaseBody](body.trim_left('\ufeff')) or { return none }
+	notes := parsed.body.trim_space()
+	if notes.len == 0 {
+		return none
+	}
+	return notes
+}
+
+// launch_silent_installer launches the verified Inno Setup updater targeting install_dir
+// and asks Inno Setup to close running ATLAS processes cleanly and restart after install.
 pub fn launch_silent_installer(setup_exe_path string, install_dir string) ! {
 	if !os.exists(setup_exe_path) {
 		return error('verified installer missing: ${setup_exe_path}')
 	}
 	mut p := os.new_process(setup_exe_path)
 	p.set_args(['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/CLOSEAPPLICATIONS',
-		'/RESTARTAPPLICATIONS', '/DIR=${install_dir.replace('/', '\\')}'])
+		'/FORCECLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/DIR=${install_dir.replace('/', '\\')}'])
 	p.run()
 }

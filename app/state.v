@@ -19,6 +19,7 @@ pub enum ModalKind {
 	add_tag
 	goto_path
 	confirm_delete
+	updater
 	command_palette
 }
 
@@ -196,6 +197,16 @@ pub mut:
 	scanning_active  bool
 	update_check_done   bool
 	update_check_result UpdateCheckResult
+	update_available    bool
+	update_info         UpdateCheckResult
+	update_installing   bool
+	update_progress_msg string
+	update_error_msg    string
+	update_done_ready   bool
+	update_done_msg     string
+	update_done_err     string
+	update_ready_quit   bool
+	update_open_on_done bool
 	index_pending    []domain.Entry
 	index_dirty      bool
 	stream_ready     bool
@@ -1579,9 +1590,44 @@ pub fn (mut s AppState) tick() bool {
 		update_res = s.update_check_result
 		s.update_check_done = false
 	}
+	got_upd_done := s.update_done_ready
+	mut upd_msg := ''
+	mut upd_err := ''
+	if got_upd_done {
+		upd_msg = s.update_done_msg
+		upd_err = s.update_done_err
+		s.update_done_ready = false
+		s.update_installing = false
+	}
 	s.scan_mu.unlock()
-	if got_update && update_res.available {
-		s.status = 'Update v${update_res.latest_ver} available — Ctrl+K: "Check for ATLAS updates".'
+	if got_update {
+		s.update_info = update_res
+		s.update_available = update_res.available
+		if update_res.available {
+			s.status = 'Update v${update_res.latest_ver} available — click UPDATE in bottom bar.'
+			changed = true
+		} else if s.update_open_on_done {
+			s.status = update_res.message
+			changed = true
+		}
+		if s.update_open_on_done {
+			s.update_open_on_done = false
+			s.update_progress_msg = ''
+			s.update_error_msg = ''
+			s.modal = .updater
+			changed = true
+		}
+	}
+	if got_upd_done {
+		if upd_err.len > 0 {
+			s.update_error_msg = upd_err
+			s.update_progress_msg = ''
+			s.status = 'Update failed: ${upd_err}'
+		} else {
+			s.update_error_msg = ''
+			s.update_progress_msg = upd_msg
+			s.status = upd_msg
+		}
 		changed = true
 	}
 	if got_stream {
@@ -1756,8 +1802,75 @@ pub fn (mut s AppState) scan_duplicates() {
 pub fn (mut s AppState) check_updates() {
 	env_repo := os.getenv('ATLAS_REPO').trim_space()
 	repo := if env_repo.len > 0 { env_repo } else { 'indoctrinatedrecluse/Atlas' }
-	res := check_for_update(repo)
-	s.status = res.message
+	s.update_open_on_done = true
+	s.update_progress_msg = 'Checking GitHub Releases...'
+	s.update_error_msg = ''
+	s.modal = .updater
+	s.status = 'Checking for ATLAS updates...'
+	spawn fn (mut st AppState, slug string) {
+		res := check_for_update(slug)
+		st.scan_mu.lock()
+		st.update_check_result = res
+		st.update_check_done = true
+		st.scan_mu.unlock()
+	}(mut s, repo)
+}
+
+pub fn (mut s AppState) open_updater_modal() {
+	s.update_error_msg = ''
+	if s.update_info.latest_ver.len == 0 && !s.update_available {
+		s.check_updates()
+		return
+	}
+	s.modal = .updater
+}
+
+pub fn (mut s AppState) start_update_install() {
+	if s.update_installing || !s.update_info.available {
+		return
+	}
+	s.update_installing = true
+	s.update_error_msg = ''
+	s.update_progress_msg = if s.update_info.installed_mode {
+		'Downloading installer & verifying SHA-256...'
+	} else {
+		'Downloading portable ZIP & verifying SHA-256...'
+	}
+	s.status = s.update_progress_msg
+	info := s.update_info
+	spawn fn (mut st AppState, res UpdateCheckResult) {
+		dest := download_and_verify_update(res) or {
+			st.scan_mu.lock()
+			st.update_done_err = err.msg()
+			st.update_done_msg = ''
+			st.update_done_ready = true
+			st.scan_mu.unlock()
+			return
+		}
+		if res.installed_mode {
+			launch_silent_installer(dest, res.install_dir) or {
+				st.scan_mu.lock()
+				st.update_done_err = err.msg()
+				st.update_done_msg = ''
+				st.update_done_ready = true
+				st.scan_mu.unlock()
+				return
+			}
+			st.scan_mu.lock()
+			st.update_done_err = ''
+			st.update_done_msg = 'Verified! Launching installer & closing ATLAS...'
+			st.update_ready_quit = true
+			st.update_done_ready = true
+			st.scan_mu.unlock()
+		} else {
+			_ = fs.reveal_in_explorer(dest) or { '' }
+			st.scan_mu.lock()
+			st.update_done_err = ''
+			st.update_done_msg = 'Verified portable ZIP saved & revealed: ${dest}'
+			st.update_done_ready = true
+			st.scan_mu.unlock()
+		}
+	}(mut s, info)
 }
 
 // start_auto_update_check runs one release-manifest check off the UI thread at app open.

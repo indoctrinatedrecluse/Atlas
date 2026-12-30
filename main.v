@@ -77,6 +77,13 @@ fn schedule_tick() {
 		if atlas_app.tick() {
 			ui.request_refresh()
 		}
+		if atlas_app.update_ready_quit {
+			atlas_app.update_ready_quit = false
+			ui.after(0.45, fn () {
+				exit(0)
+			})
+			return
+		}
 		schedule_tick()
 	})
 }

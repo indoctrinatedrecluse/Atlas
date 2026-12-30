@@ -56,7 +56,11 @@ pub fn build_shell(state &app.AppState) ui.Element {
 		children << build_context_menu(state, w, h, p)
 	}
 	if state.modal != .none {
-		children << build_modal_overlay(state, w, h, p)
+		if state.modal == .updater {
+			children << build_updater_modal(state, w, h, p)
+		} else {
+			children << build_modal_overlay(state, w, h, p)
+		}
 	}
 
 	return ui.screen(p.bg_root, children)
@@ -1060,47 +1064,60 @@ fn build_statusbar(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 	} else {
 		p.ink_dim
 	}
-	return ui.view('statusbar', frame, ui.BoxStyle{
-		bg:           p.bg_surface
-		border_color: p.border
-		border_top:   1
-	}, [
+	has_upd := state.update_available
+	upd_w := if has_upd { 122.0 } else { 0.0 }
+	msg_w := math.max(120.0, frame.width - 566 - if has_upd { upd_w + 8.0 } else { 0.0 })
+	mut bar_kids := [
 		sparkline_bars('st_spark_cpu', ui.rect(10, 7, 56, 15), state.telemetry.cpu_history, p.cyan, p.bg_panel_alt),
-		ui.label('st_msg', state.status, ui.rect(76, 6, math.max(160.0, frame.width - 566), 16), ui.TextStyle{
+		ui.label('st_msg', state.status, ui.rect(76, 6, msg_w, 16), ui.TextStyle{
 			color:       p.ink_muted
 			size:        9
 			font_family: mono_font
 		}),
-		ui.label('st_cpu', 'CPU ${state.telemetry.cpu_pct}%', ui.rect(frame.width - 470, 6, 56, 16), ui.TextStyle{
-			color:       p.cyan
-			size:        9
-			font_family: mono_font
-			bold:        true
-			align:       .right
-		}),
-		sparkline_bars('st_spark_ram', ui.rect(frame.width - 408, 7, 46, 15), state.telemetry.ram_history, p.green, p.bg_panel_alt),
-		ui.label('st_ram', 'RAM ${state.telemetry.ram_pct}%', ui.rect(frame.width - 356, 6, 54, 16), ui.TextStyle{
-			color:       p.green
-			size:        9
-			font_family: mono_font
-			bold:        true
-			align:       .right
-		}),
-		ui.label('st_clip', clip_flag, ui.rect(frame.width - 298, 6, 90, 16), ui.TextStyle{
-			color:       clip_col
+	]
+	if has_upd {
+		bar_kids << ui.button('st_update_btn', '▲ UPDATE v${state.update_info.latest_ver}', ui.rect(frame.width - 478 - upd_w, 4, upd_w, 22), box_glow(p.yellow_dim, p.yellow, 4, 1, p.yellow, 0.30, p.effects), ui.TextStyle{
+			color:       p.yellow
 			size:        8
 			font_family: mono_font
-			bold:        state.clip_paths.len > 0
-			align:       .right
-		}),
-		ui.label('st_right', '${hidden_flag} · P:${if state.active_pane == .left { 'L' } else { 'R' }} · ${worker_flag}', ui.rect(frame.width - 200, 6, 188, 16), ui.TextStyle{
-			color:       p.yellow
-			size:        9
-			font_family: mono_font
 			bold:        true
-			align:       .right
-		}),
-	])
+			align:       .center
+		})
+	}
+	bar_kids << ui.label('st_cpu', 'CPU ${state.telemetry.cpu_pct}%', ui.rect(frame.width - 470, 6, 56, 16), ui.TextStyle{
+		color:       p.cyan
+		size:        9
+		font_family: mono_font
+		bold:        true
+		align:       .right
+	})
+	bar_kids << sparkline_bars('st_spark_ram', ui.rect(frame.width - 408, 7, 46, 15), state.telemetry.ram_history, p.green, p.bg_panel_alt)
+	bar_kids << ui.label('st_ram', 'RAM ${state.telemetry.ram_pct}%', ui.rect(frame.width - 356, 6, 54, 16), ui.TextStyle{
+		color:       p.green
+		size:        9
+		font_family: mono_font
+		bold:        true
+		align:       .right
+	})
+	bar_kids << ui.label('st_clip', clip_flag, ui.rect(frame.width - 298, 6, 90, 16), ui.TextStyle{
+		color:       clip_col
+		size:        8
+		font_family: mono_font
+		bold:        state.clip_paths.len > 0
+		align:       .right
+	})
+	bar_kids << ui.label('st_right', '${hidden_flag} · P:${if state.active_pane == .left { 'L' } else { 'R' }} · ${worker_flag}', ui.rect(frame.width - 200, 6, 188, 16), ui.TextStyle{
+		color:       p.yellow
+		size:        9
+		font_family: mono_font
+		bold:        true
+		align:       .right
+	})
+	return ui.view('statusbar', frame, ui.BoxStyle{
+		bg:           p.bg_surface
+		border_color: p.border
+		border_top:   1
+	}, bar_kids)
 }
 
 // handle_event dispatches every UI interaction cleanly back to AppState.
@@ -1114,7 +1131,14 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'mode_operations' { state.set_mode(.operations) }
 		'mode_plugins' { state.set_mode(.plugins) }
 		'open_palette' { state.open_palette() }
-		'modal_close' { state.close_modal() }
+		'modal_close', 'modal_close_btn' { state.close_modal() }
+		'st_update_btn' { state.open_updater_modal() }
+		'update_recheck' { state.check_updates() }
+		'update_install_now' { state.start_update_install() }
+		'update_open_release' {
+			tag := if state.update_info.manifest.tag.len > 0 { state.update_info.manifest.tag } else { 'v${app.app_version}' }
+			state.open_url('https://github.com/indoctrinatedrecluse/Atlas/releases/tag/${tag}')
+		}
 		'modal_input' { state.modal_input = ui.text('modal_input') }
 		'modal_confirm' { state.confirm_modal(ui.text('modal_input')) }
 		'palette_input' { state.palette_query = ui.text('palette_input') }

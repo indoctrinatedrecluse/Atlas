@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "1.0.1",
+  [string]$Version = "1.0.2",
   [string]$RepoSlug = ""
 )
 
@@ -128,6 +128,16 @@ $lines | Out-File -Encoding utf8 (Join-Path $dist "SHA256SUMS.txt")
 
 $tag = "v$Version"
 $baseUrl = if ($RepoSlug) { "https://github.com/$RepoSlug/releases/download/$tag" } else { "" }
+$notes = "ATLAS $tag release — portable ZIP and Windows Setup installer."
+$changelogPath = Join-Path $root "CHANGELOG.md"
+if (Test-Path $changelogPath) {
+  $esc = [regex]::Escape($Version)
+  $clRaw = Get-Content $changelogPath -Raw
+  $clPat = "(?s)## \[$esc\][^\r\n]*\r?\n(.*?)(?=\r?\n## \[|\r?\n\[Unreleased\]:|\z)"
+  if ($clRaw -match $clPat) {
+    $notes = $Matches[1].Trim()
+  }
+}
 $manifest = [ordered]@{
   version         = $Version
   tag             = $tag
@@ -135,7 +145,7 @@ $manifest = [ordered]@{
   setup_sha256    = if ($hashMap.ContainsKey($setupName)) { $hashMap[$setupName] } else { "" }
   portable_url    = if ($baseUrl) { "$baseUrl/$portableName" } else { "" }
   portable_sha256 = $hashMap[$portableName]
-  release_notes   = "ATLAS $tag release — portable ZIP and Windows Setup installer."
+  release_notes   = $notes
 }
 $manifest | ConvertTo-Json -Depth 3 | Out-File -Encoding utf8 (Join-Path $dist "version.json")
 

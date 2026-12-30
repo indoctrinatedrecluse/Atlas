@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-30
+
+### Added
+- **Clickable bottom-bar update notification** (`▲ UPDATE vX.Y.Z`) that lights up automatically when a newer release is detected on launch.
+- **Theme-consistent cyberpunk Auto-Updater modal** with a scrollable **Markdown release notes renderer** (headings, bullets, quotes, inline code cleanup, word wrapping), install-target badge (`SETUP · <install_dir>` or `PORTABLE ZIP`), live download/SHA-256 progress, and `RECHECK` / `GITHUB` / `LATER` / `INSTALL & RESTART` buttons.
+
+### Changed
+- Clicking `INSTALL & RESTART` downloads the setup EXE, strictly verifies its SHA-256 digest, launches the installer targeting the existing `install_dir` with `/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RESTARTAPPLICATIONS`, and exits ATLAS cleanly so the in-place upgrade succeeds with zero file locks (portable installs verify and reveal the ZIP in Explorer).
+- `build_release.ps1` now embeds the full Markdown section from `CHANGELOG.md` into `version.json`'s `release_notes` field (with GitHub Releases API fallback for older single-line manifests).
+- `Ctrl+K → Check for ATLAS updates` and right-click `Check for Updates` now run asynchronously and open the themed Auto-Updater modal.
+
 ## [1.0.1] - 2026-12-30
 
 ### Added
@@ -56,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/indoctrinatedrecluse/Atlas/releases/tag/v1.0.0
