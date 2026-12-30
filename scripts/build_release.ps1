@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "1.0.0",
+  [string]$Version = "1.0.1",
   [string]$RepoSlug = ""
 )
 
@@ -66,7 +66,7 @@ New-Item -ItemType Directory -Force -Path $distPlugins | Out-Null
 Copy-Item (Join-Path $root "plugins\manifests\*.json") $distPlugins -Force
 $pluginSrc = Join-Path $root "tools\disk_report_plugin"
 if (Test-Path $pluginSrc) {
-  & $vExe -cc msvc -o (Join-Path $distPlugins "disk_report_plugin.exe") $pluginSrc
+  & $vExe -cc msvc -prod -o (Join-Path $distPlugins "disk_report_plugin.exe") $pluginSrc
   if ($LASTEXITCODE -ne 0) { Write-Warning "Sample plugin build failed (optional)." }
 }
 

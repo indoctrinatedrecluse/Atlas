@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-30
+
+### Added
+- Confirmation modal before permanent deletion when Recycle Bin mode is disabled (`TRASH: PERM`), preventing accidental irreversible deletes from the `Delete` key.
+
+### Changed
+- `refresh_git_view()` now scans repositories and commit diffs asynchronously off the UI thread with request-ID guards so switching panes/repos never freezes the interface.
+- `collect_child_repos()` and sibling repo discovery in Git Matrix now use single-pass `walk_dir_fast()` (`FindFirstFileExW`) instead of `os.ls()` + `os.is_dir()`.
+- `disk_report_plugin.exe` is now compiled with `-prod` in release builds.
+- GitHub Release workflow now extracts curated release notes from `CHANGELOG.md` for each tag.
+
+### Fixed
+- Cached `GetAsyncKeyState` pointer once in `fs/input.v`, avoiding repeated `LoadLibraryA` refcount increments on every mouse click.
+- Switched Win32 minimum-size chrome calculation to `AdjustWindowRectExForDpi` (with fallback to `AdjustWindowRectEx`) for accurate window borders at high DPI scaling.
+- Clarified `v1.0.0` `Delete` note: Recycle Bin restores deleted items (deletion records remain non-reversible in the Undo timeline).
+- Included absolute `atlas.res` CI workflow fix (`4f67a4a`) in a tagged release.
+
 ## [1.0.0] - 2026-12-30
 
 ### Added
@@ -18,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Area-aware right-click menus for commit rows, working-tree rows, and the Git canvas.
 - **Consolidated file-manager click & keyboard behavior:**
   - Single-click selects/previews, double-click opens — files launch in the OS default app (same as Explorer), folders navigate, archives open in the in-app archive browser. Applied consistently to Browser list/grid, dock tiles, Spatial tiles, Graph nodes, Search hits, and Compare rows.
-  - `Enter` opens the selected item (Search hits / Compare rows open their selection too), `Delete` immediately deletes the active selection (undoable via `Ctrl+Z`), `Space` toggles multi-select, `Home`/`End` jump to first/last item.
+  - `Enter` opens the selected item (Search hits / Compare rows open their selection too), `Delete` immediately deletes the active selection (sent to Recycle Bin when `TRASH: ON`), `Space` toggles multi-select, `Home`/`End` jump to first/last item.
   - `Ctrl+click` toggles selection and `Shift+click` range-selects list/grid rows like Windows Explorer; right-click selects the item under the cursor across Search/Compare/Git views.
 - **COMPARE / SYNC MATRIX mode (`Ctrl+7`):** side-by-side Left vs Right comparison with per-row status (`SYNC`, `DIFF`, `L NEWER`, `R NEWER`, `L ONLY`, `R ONLY`), status filter chips with live counts, balance bar, per-row directional push buttons (`L>` / `<R`), bulk `PUSH L -> R` / `PUSH R -> L`, `SWAP` panes, and pagination (`< PREV` / `NEXT >` / PgUp / PgDn).
 - **Go To Path modal (`Ctrl+L`):** accepts folders, files (selects in Browser), and virtual archive paths (`archive.zip::inner`).
@@ -39,5 +56,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/indoctrinatedrecluse/Atlas/releases/tag/v1.0.0

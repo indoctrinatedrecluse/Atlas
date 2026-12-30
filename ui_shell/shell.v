@@ -936,6 +936,51 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		])
 	}
 
+	if state.modal == .confirm_delete {
+		dw := 420.0
+		dh := 156.0
+		dx := (w - dw) / 2.0
+		dy := (h - dh) / 2.0
+		n := state.pending_delete_paths.len
+		sample := if n == 1 {
+			text_trunc(state.pending_delete_paths[0].all_after_last('/'), 42)
+		} else {
+			'${n} selected item(s)'
+		}
+		dialog := ui.view('dialog_card', ui.rect(dx, dy, dw, dh), box_glow(p.bg_panel, p.red, 8, 1, p.red, 0.35, p.effects), [
+			ui.label('dlg_title', 'DELETE PERMANENTLY?', ui.rect(16, 14, dw - 32, 20), ui.TextStyle{
+				color:       p.red
+				size:        12
+				font_family: mono_font
+				bold:        true
+			}),
+			ui.label('dlg_body', 'This bypasses Recycle Bin and cannot be undone:\n${sample}', ui.rect(16, 44, dw - 32, 40), ui.TextStyle{
+				color:  p.ink
+				size:   10
+				lines:  0
+				valign: .top
+			}),
+			ui.button('modal_close', 'CANCEL', ui.rect(dw - 196, 102, 86, 32), box_bordered(p.bg_panel_alt, p.border, 4, 1), ui.TextStyle{
+				color:       p.ink_muted
+				size:        10
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+			ui.button('modal_confirm', 'DELETE', ui.rect(dw - 102, 102, 86, 32), box_flat(p.red, 4), ui.TextStyle{
+				color:       p.ink
+				size:        10
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+		])
+		return ui.view('modal_layer', ui.rect(0, 0, w, h), box_flat_transparent(), [
+			backdrop,
+			dialog,
+		])
+	}
+
 	dw := 420.0
 	dh := 148.0
 	dx := (w - dw) / 2.0
@@ -1809,11 +1854,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 			if state.mode == .graph {
 				state.refresh_graph_edges()
 			}
-			state.status = if state.git_snapshot.available {
-				'Git Matrix refreshed — ${state.git_snapshot.repo_name} · ${state.git_snapshot.commits.len} commit(s).'
-			} else {
-				'Git Matrix refreshed — no repository here.'
-			}
+			state.status = if state.using_demo { 'Git Matrix is available for local disk folders.' } else { 'Refreshing Git Matrix...' }
 		}
 		'git_c_prev' {
 			if state.git_commit_page > 0 {

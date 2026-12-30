@@ -26,6 +26,7 @@ type WcFnLoadCursorW = fn (hinst voidptr, name voidptr) voidptr
 type WcFnLoadImageW = fn (hinst voidptr, name &u16, img_type u32, cx int, cy int, flags u32) voidptr
 type WcFnGetDpiForWindow = fn (hwnd voidptr) u32
 type WcFnAdjustWindowRectEx = fn (rect &WinRect, style u32, menu int, exstyle u32) int
+type WcFnAdjustWindowRectExForDpi = fn (rect &WinRect, style u32, menu int, exstyle u32, dpi u32) int
 
 struct WinRect {
 	left   i32
@@ -55,9 +56,10 @@ mut:
 	set_cursor   voidptr
 	load_cursor  voidptr
 	load_image   voidptr
-	get_dpi      voidptr
-	adjust_rect  voidptr
-	old_proc     i64
+	get_dpi         voidptr
+	adjust_rect     voidptr
+	adjust_rect_dpi voidptr
+	old_proc        i64
 	cyber_cursor i64
 	arrow_cursor i64
 	min_w        int
@@ -88,7 +90,11 @@ fn atlas_window_subclass_proc(hwnd voidptr, msg u32, wp u64, lp i64) i64 {
 				right:  i32(int(f64(st.min_w) * scale))
 				bottom: i32(int(f64(st.min_h) * scale))
 			}
-			unsafe { WcFnAdjustWindowRectEx(st.adjust_rect)(&rc, style, 0, exstyle) }
+			if st.adjust_rect_dpi != unsafe { nil } && dpi > 0 {
+				unsafe { WcFnAdjustWindowRectExForDpi(st.adjust_rect_dpi)(&rc, style, 0, exstyle, dpi) }
+			} else {
+				unsafe { WcFnAdjustWindowRectEx(st.adjust_rect)(&rc, style, 0, exstyle) }
+			}
 			unsafe {
 				mut info := &MinMaxInfo(voidptr(lp))
 				track_w := int(rc.right) - int(rc.left)
@@ -143,6 +149,7 @@ pub fn apply_window_chrome(window_title string, cursor_path string, min_client_w
 		st.load_image = C.GetProcAddress(user32, c'LoadImageW')
 		st.get_dpi = C.GetProcAddress(user32, c'GetDpiForWindow')
 		st.adjust_rect = C.GetProcAddress(user32, c'AdjustWindowRectEx')
+		st.adjust_rect_dpi = C.GetProcAddress(user32, c'AdjustWindowRectExForDpi')
 		if st.find_window == unsafe { nil } || st.get_long == unsafe { nil }
 			|| st.set_long == unsafe { nil } || st.call_proc == unsafe { nil }
 			|| st.get_cursor == unsafe { nil } || st.set_cursor == unsafe { nil }

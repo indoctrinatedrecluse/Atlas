@@ -74,20 +74,19 @@ fn collect_child_repos(base string, mut repos []string, depth int) {
 	if repos.len >= 12 || depth > 2 {
 		return
 	}
-	names := os.ls(base) or { return }
-	mut sorted := names.clone()
-	sorted.sort()
-	for name in sorted {
+	items := walk_dir_fast(base) or { return }
+	mut sorted := items.clone()
+	sorted.sort_with_compare(fn (a &FastDirItem, b &FastDirItem) int {
+		return if a.name < b.name { -1 } else if a.name > b.name { 1 } else { 0 }
+	})
+	for it in sorted {
 		if repos.len >= 12 {
 			return
 		}
-		if name.starts_with('.') || is_skipped_repo_dir(name) {
+		if !it.is_dir || it.name.starts_with('.') || is_skipped_repo_dir(it.name) {
 			continue
 		}
-		child := '${base}/${name}'
-		if !os.is_dir(child) {
-			continue
-		}
+		child := '${base}/${it.name}'
 		if os.exists('${child}/.git') {
 			if child !in repos {
 				repos << child
@@ -112,18 +111,20 @@ fn discover_repo_roots(base string, root string) []string {
 	if primary.len == 0 && repos.len < 12 {
 		parent := domain.parent_path(base).trim_right('/')
 		if parent.len > 0 && parent != base {
-			names := os.ls(parent) or { []string{} }
-			mut sorted := names.clone()
-			sorted.sort()
-			for name in sorted {
+			items := walk_dir_fast(parent) or { []FastDirItem{} }
+			mut sorted := items.clone()
+			sorted.sort_with_compare(fn (a &FastDirItem, b &FastDirItem) int {
+				return if a.name < b.name { -1 } else if a.name > b.name { 1 } else { 0 }
+			})
+			for it in sorted {
 				if repos.len >= 12 {
 					break
 				}
-				if name.starts_with('.') {
+				if !it.is_dir || it.name.starts_with('.') {
 					continue
 				}
-				child := '${parent}/${name}'
-				if os.is_dir(child) && os.exists('${child}/.git') && child !in repos {
+				child := '${parent}/${it.name}'
+				if os.exists('${child}/.git') && child !in repos {
 					repos << child
 				}
 			}

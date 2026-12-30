@@ -42,9 +42,23 @@ jobs:
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           .\scripts\build_release.ps1 -Version $ver -RepoSlug "${{ github.repository }}"
 
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          $esc = [regex]::Escape($ver)
+          $content = Get-Content CHANGELOG.md -Raw
+          $pattern = "(?s)## \[$esc\][^\r\n]*\r?\n(.*?)(?=\r?\n## \[|\r?\n\[Unreleased\]:|\z)"
+          if ($content -match $pattern) {
+            $Matches[1].Trim() | Out-File -Encoding utf8 dist/release_notes.md
+          } else {
+            "ATLAS v$ver release." | Out-File -Encoding utf8 dist/release_notes.md
+          }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: dist/release_notes.md
           files: |
             dist/ATLAS-*-windows-x64-portable.zip
             dist/ATLAS-*-windows-x64-setup.exe

@@ -18,6 +18,7 @@ pub enum ModalKind {
 	batch_rename
 	add_tag
 	goto_path
+	confirm_delete
 	command_palette
 }
 
@@ -163,6 +164,14 @@ pub mut:
 	git_commit_page  int
 	git_status_page  int
 	git_selected_status int = -1
+	git_loading      bool
+	git_req_id       int
+	git_pending_ready bool
+	git_pending_req  int
+	git_pending_snap domain.GitSnapshot
+	git_pending_files []domain.GitCommitFile
+	git_pending_sel_commit string
+	pending_delete_paths []string
 	search_sel       int = -1
 	compare_selected int = -1
 	double_click     bool
@@ -879,11 +888,12 @@ pub fn (mut s AppState) refresh_graph_context() {
 pub fn (mut s AppState) refresh_git_view(force bool) {
 	pane := s.active_pane_ref()
 	key := '${pane.path}|${s.git_repo_pick}'
-	if !force && s.git_cache_key == key && s.git_snapshot.git_bin.len > 0 {
+	if !force && s.git_cache_key == key && (s.git_snapshot.git_bin.len > 0 || s.git_loading) {
 		return
 	}
 	s.git_cache_key = key
 	if s.using_demo {
+		s.git_loading = false
 		s.git_snapshot = domain.GitSnapshot{
 			message: 'Git Matrix is available for local disk folders — Demo MemoryFS is virtual.'
 		}
@@ -891,25 +901,37 @@ pub fn (mut s AppState) refresh_git_view(force bool) {
 		s.git_commit_files = []
 		return
 	}
-	s.git_snapshot = fs.scan_git_view(pane.path, s.git_repo_pick)
-	if s.git_selected_commit.len > 0 {
-		mut still := false
-		for c in s.git_snapshot.commits {
-			if c.hash == s.git_selected_commit {
-				still = true
-				break
+	s.scan_mu.lock()
+	s.git_req_id++
+	req_id := s.git_req_id
+	s.git_loading = true
+	s.scan_mu.unlock()
+	target_path := pane.path
+	picked := s.git_repo_pick
+	sel_commit := s.git_selected_commit
+	spawn fn (mut st AppState, my_req int, p_path string, pick string, prev_commit string) {
+		snap := fs.scan_git_view(p_path, pick)
+		mut next_sel := ''
+		mut files := []domain.GitCommitFile{}
+		if prev_commit.len > 0 {
+			for c in snap.commits {
+				if c.hash == prev_commit {
+					next_sel = prev_commit
+					files = fs.load_git_commit_files(snap.repo_root, prev_commit)
+					break
+				}
 			}
 		}
-		if still {
-			s.git_commit_files = fs.load_git_commit_files(s.git_snapshot.repo_root, s.git_selected_commit)
-		} else {
-			s.git_selected_commit = ''
-			s.git_commit_files = []
+		st.scan_mu.lock()
+		if my_req == st.git_req_id {
+			st.git_pending_req = my_req
+			st.git_pending_snap = snap
+			st.git_pending_sel_commit = next_sel
+			st.git_pending_files = files
+			st.git_pending_ready = true
 		}
-	}
-	if s.git_selected_status >= s.git_snapshot.status_entries.len {
-		s.git_selected_status = -1
-	}
+		st.scan_mu.unlock()
+	}(mut s, req_id, target_path, picked, sel_commit)
 }
 
 pub fn (mut s AppState) switch_graph_view(view string) {
@@ -920,7 +942,7 @@ pub fn (mut s AppState) switch_graph_view(view string) {
 	if view == 'git' {
 		s.git_cache_key = ''
 		s.refresh_git_view(true)
-		s.status = 'Git Matrix — ${if s.git_snapshot.available { s.git_snapshot.repo_name } else { 'no repository' }}'
+		s.status = if s.using_demo { 'Git Matrix is available for local disk folders.' } else { 'Scanning Git Matrix...' }
 	} else {
 		s.refresh_graph_edges()
 		s.status = 'Relation Graph — ${s.graph_edges.len} edge(s) mapped.'
@@ -977,7 +999,7 @@ pub fn (mut s AppState) pick_git_repo(root string) {
 	s.git_status_page = 0
 	s.git_selected_status = -1
 	s.refresh_git_view(true)
-	s.status = 'Git Matrix — ${s.git_snapshot.repo_name}'
+	s.status = 'Scanning Git Matrix...'
 }
 
 pub fn (mut s AppState) reload_both() {
@@ -1170,7 +1192,8 @@ pub fn (mut s AppState) focus_pane(side domain.PaneSide) {
 	s.refresh_preview()
 }
 
-// delete_selected_now immediately deletes the selection (Windows Delete key behavior).
+// delete_selected_now immediately deletes via Recycle Bin when use_trash is on;
+// when permanent delete mode is active, it asks for confirmation first.
 pub fn (mut s AppState) delete_selected_now() {
 	items := s.active_selected_entries()
 	if items.len == 0 {
@@ -1181,9 +1204,24 @@ pub fn (mut s AppState) delete_selected_now() {
 		s.status = 'Delete is disabled on Demo MemoryFS — switch to LocalFS.'
 		return
 	}
+	paths := items.map(it.path)
+	if !s.use_trash {
+		s.pending_delete_paths = paths
+		s.modal = .confirm_delete
+		s.modal_input = ''
+		s.status = 'Confirm permanent deletion of ${paths.len} item(s).'
+		return
+	}
+	s.execute_delete_paths(paths)
+}
+
+fn (mut s AppState) execute_delete_paths(paths []string) {
+	if paths.len == 0 {
+		return
+	}
 	mut job_ids := []int{}
-	for e in items {
-		job := s.engine.enqueue(.delete, e.path, '', .skip)
+	for p in paths {
+		job := s.engine.enqueue(.delete, p, '', .skip)
 		job_ids << job.id
 	}
 	mut deleted := 0
@@ -1193,9 +1231,14 @@ pub fn (mut s AppState) delete_selected_now() {
 			deleted++
 		}
 	}
+	s.pending_delete_paths = []string{}
 	s.clear_selection()
 	s.reload_both()
-	s.status = 'Deleted ${deleted} item(s).'
+	s.status = if s.use_trash {
+		'Moved ${deleted} item(s) to Recycle Bin.'
+	} else {
+		'Permanently deleted ${deleted} item(s).'
+	}
 }
 
 pub fn (mut s AppState) go_up(side domain.PaneSide) {
@@ -1319,6 +1362,7 @@ pub fn (mut s AppState) close_modal() {
 	s.modal = .none
 	s.modal_input = ''
 	s.palette_query = ''
+	s.pending_delete_paths = []string{}
 }
 
 pub fn (mut s AppState) confirm_modal(input string) {
@@ -1415,6 +1459,12 @@ pub fn (mut s AppState) confirm_modal(input string) {
 			s.set_mode(.browser)
 			s.close_modal()
 			s.status = 'Navigated to ${dir}'
+			return
+		}
+		.confirm_delete {
+			paths := s.pending_delete_paths.clone()
+			s.close_modal()
+			s.execute_delete_paths(paths)
 			return
 		}
 		.add_tag {
@@ -1551,6 +1601,36 @@ pub fn (mut s AppState) tick() bool {
 	if dirty_stats {
 		s.apply_cached_dir_stats(.left)
 		s.apply_cached_dir_stats(.right)
+		changed = true
+	}
+	s.scan_mu.lock()
+	got_git := s.git_pending_ready && s.git_pending_req == s.git_req_id
+	mut new_git_snap := domain.GitSnapshot{}
+	mut new_git_files := []domain.GitCommitFile{}
+	mut new_git_sel := ''
+	if got_git {
+		new_git_snap = s.git_pending_snap
+		new_git_files = s.git_pending_files.clone()
+		new_git_sel = s.git_pending_sel_commit
+		s.git_pending_ready = false
+		s.git_pending_files = []domain.GitCommitFile{}
+		s.git_loading = false
+	}
+	s.scan_mu.unlock()
+	if got_git {
+		s.git_snapshot = new_git_snap
+		s.git_selected_commit = new_git_sel
+		s.git_commit_files = new_git_files
+		if s.git_selected_status >= s.git_snapshot.status_entries.len {
+			s.git_selected_status = -1
+		}
+		if s.mode == .graph && s.graph_view == 'git' {
+			s.status = if s.git_snapshot.available {
+				'Git Matrix — ${s.git_snapshot.repo_name} · ${s.git_snapshot.commits.len} commit(s).'
+			} else {
+				'Git Matrix — no repository here.'
+			}
+		}
 		changed = true
 	}
 	if s.engine.consume_dirty_ui() {
