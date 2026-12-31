@@ -4,7 +4,7 @@ import json2
 import os
 import fs
 
-pub const app_version = '1.1.0'
+pub const app_version = '1.2.0'
 
 pub struct UpdateManifest {
 pub:

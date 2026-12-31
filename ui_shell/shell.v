@@ -815,7 +815,11 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 					})
 				} else if state.preview_ext == 'md' {
 					kids << build_markdown_preview('insp_md', state.preview_text, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
-				} else if domain.is_text_ext(state.preview_ext) || state.preview_ext in ['v', 'vml', 'py', 'js', 'ts', 'json', 'toml', 'sql', 'c', 'h', 'go', 'rs'] {
+				} else if state.preview_ext in ['csv', 'tsv'] {
+					kids << build_csv_preview('insp_csv', state.preview_text, state.preview_ext == 'tsv', ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
+				} else if state.preview_ext == 'json' {
+					kids << build_json_preview('insp_json', state.preview_text, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
+				} else if domain.is_text_ext(state.preview_ext) || state.preview_ext in ['v', 'vml', 'py', 'js', 'ts', 'toml', 'sql', 'c', 'h', 'go', 'rs'] {
 					kids << build_syntax_preview('insp_syntax', state.preview_text, state.preview_ext, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
 				} else if state.preview_hex_bytes.len > 0 {
 					kids << build_hex_preview('insp_hex', state.preview_hex_bytes, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
@@ -902,6 +906,21 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		opacity: 0.62
 	}, []ui.Element{})
 
+	if state.modal == .batch_rename {
+		return build_batch_rename_modal(state, w, h, p)
+	}
+	if state.modal == .checksum_suite {
+		return build_checksum_suite_modal(state, w, h, p)
+	}
+	if state.modal == .workspaces {
+		return build_workspaces_modal(state, w, h, p)
+	}
+	if state.modal == .shortcuts {
+		return build_shortcuts_modal(w, h, p)
+	}
+	if state.modal == .confirm_empty_trash {
+		return build_confirm_empty_trash_modal(w, h, p)
+	}
 	if state.modal == .command_palette {
 		pw := math.min(540.0, w - 80.0)
 		cmds := app.palette_commands(state)
@@ -1021,6 +1040,8 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		.new_file { 'NEW EMPTY FILE' }
 		.rename { 'RENAME ITEM' }
 		.batch_rename { 'BATCH RENAME PATTERN' }
+		.pattern_select { 'PATTERN SELECT (+ / - GLOB)' }
+		.save_layout { 'SAVE WORKSPACE LAYOUT' }
 		.add_tag { 'ADD TAG' }
 		.goto_path { 'GO TO PATH' }
 		else { 'DIALOG' }
@@ -1030,6 +1051,8 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		.new_file { p.cyan }
 		.rename { p.cyan }
 		.batch_rename { p.yellow }
+		.pattern_select { p.yellow }
+		.save_layout { p.cyan }
 		.add_tag { p.magenta }
 		.goto_path { p.cyan }
 		else { p.yellow }
@@ -1039,6 +1062,8 @@ fn build_modal_overlay(state &app.AppState, w f64, h f64, p Palette) ui.Element 
 		.new_file { 'e.g. notes.txt, script.v...' }
 		.rename { 'Enter new name...' }
 		.batch_rename { 'e.g. shot_{n} or {name}_v2' }
+		.pattern_select { 'e.g. *.png or -*.tmp' }
+		.save_layout { 'e.g. Atlas Dev, Media Sort...' }
 		.add_tag { 'e.g. hero, wip, archive...' }
 		.goto_path { 'C:/path/to/folder or archive.zip::inner' }
 		else { '' }
@@ -1191,7 +1216,33 @@ pub fn handle_event(mut state app.AppState, id string) {
 			state.verify_hash_against_clipboard(ui.clipboard_text() or { '' })
 			state.inspector_tab = .inspector
 		}
-		'toast_chip' { state.toast_msg = '' }
+		'toast_chip' { state.toast_msg = ''; state.toast_undo = false }
+		'toast_undo_btn' { state.toast_msg = ''; state.toast_undo = false; state.undo_last_op() }
+		'dlg_cancel', 'dlg_cancel2' { state.close_modal() }
+		'et_confirm' { state.confirm_empty_recycle_bin() }
+		'ws_save_new' { state.open_save_layout_modal() }
+		'cs_copy_md5' { ui.set_clipboard_text(state.checksum_suite.md5); state.push_toast('COPIED MD5', 'cyan') }
+		'cs_copy_sha1' { ui.set_clipboard_text(state.checksum_suite.sha1); state.push_toast('COPIED SHA-1', 'cyan') }
+		'cs_copy_sha256' { ui.set_clipboard_text(state.checksum_suite.sha256); state.push_toast('COPIED SHA-256', 'green') }
+		'cs_copy_sha512' { ui.set_clipboard_text(state.checksum_suite.sha512); state.push_toast('COPIED SHA-512', 'green') }
+		'cs_export' { state.export_sha256_sidecar() }
+		'br_tog_regex' { state.batch_rule.use_regex = !state.batch_rule.use_regex; state.refresh_batch_preview() }
+		'br_tog_ext' { state.batch_rule.ext_only = !state.batch_rule.ext_only; state.refresh_batch_preview() }
+		'br_case_keep' { state.batch_rule.case_mode = 'keep'; state.refresh_batch_preview() }
+		'br_case_lower' { state.batch_rule.case_mode = 'lower'; state.refresh_batch_preview() }
+		'br_case_upper' { state.batch_rule.case_mode = 'upper'; state.refresh_batch_preview() }
+		'br_case_title' { state.batch_rule.case_mode = 'title'; state.refresh_batch_preview() }
+		'br_pattern' { state.batch_rule.pattern = ui.text('br_pattern'); state.refresh_batch_preview() }
+		'br_find' { state.batch_rule.find = ui.text('br_find'); state.refresh_batch_preview() }
+		'br_replace' { state.batch_rule.replace = ui.text('br_replace'); state.refresh_batch_preview() }
+		'br_refresh' {
+			state.batch_rule.pattern = ui.text('br_pattern')
+			state.batch_rule.find = ui.text('br_find')
+			state.batch_rule.replace = ui.text('br_replace')
+			state.refresh_batch_preview()
+			state.status = 'Preview updated — click APPLY RENAME to apply.'
+		}
+		'br_apply' { state.apply_batch_rename_live() }
 		'cf_skip' { state.resolve_conflict_choice('skip') }
 		'cf_keep_both' { state.resolve_conflict_choice('keep_both') }
 		'cf_overwrite' { state.resolve_conflict_choice('overwrite') }
@@ -1372,6 +1423,20 @@ pub fn handle_event(mut state app.AppState, id string) {
 			state.pin_path(p)
 		}
 		'ctx_delete' { state.close_context_menu(); state.batch_enqueue_delete() }
+		'ctx_checksum_suite' { state.close_context_menu(); state.open_checksum_suite() }
+		'ctx_calc_size' { state.close_context_menu(); state.calc_selected_dir_size() }
+		'ctx_create_junction' { state.close_context_menu(); state.create_link_from_other(true) }
+		'ctx_create_symlink' { state.close_context_menu(); state.create_link_from_other(false) }
+		'ctx_properties' { state.close_context_menu(); state.open_selected_properties() }
+		'ctx_run_elevated' { state.close_context_menu(); state.open_selected_elevated(false) }
+		'ctx_sort_ext' { state.close_context_menu(); state.toggle_sort(state.active_pane, .ext) }
+		'ctx_sort_count' { state.close_context_menu(); state.toggle_sort(state.active_pane, .count) }
+		'ctx_folders_first' { state.close_context_menu(); state.toggle_folders_first() }
+		'ctx_flat_view' { state.close_context_menu(); state.toggle_flat_view() }
+		'ctx_invert_sel' { state.close_context_menu(); state.invert_selection() }
+		'ctx_pattern_sel' { state.close_context_menu(); state.open_pattern_select_modal(false) }
+		'ctx_mirror_pane' { state.close_context_menu(); state.mirror_pane_to_other() }
+		'ctx_empty_trash' { state.close_context_menu(); state.open_empty_trash_confirm() }
 		'ctx_mkdir' { state.close_context_menu(); state.open_new_folder_modal() }
 		'ctx_newfile' { state.close_context_menu(); state.open_new_file_modal() }
 		'ctx_select_all' { state.close_context_menu(); state.select_all_active() }
@@ -2066,6 +2131,26 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 			state.inspector_tab = .inspector
 		}
 		'cmd_recent_dirs' { state.open_recent_dirs_modal() }
+		'cmd_workspaces' { state.open_workspaces_modal() }
+		'cmd_save_layout' { state.open_save_layout_modal() }
+		'cmd_mirror_pane' { state.mirror_pane_to_other() }
+		'cmd_sync_panes' { state.toggle_sync_panes() }
+		'cmd_toggle_single_instance' { state.toggle_single_instance() }
+		'cmd_flat_view' { state.toggle_flat_view() }
+		'cmd_folders_first' { state.toggle_folders_first() }
+		'cmd_sort_ext' { state.toggle_sort(state.active_pane, .ext) }
+		'cmd_sort_count' { state.toggle_sort(state.active_pane, .count) }
+		'cmd_invert_sel' { state.invert_selection() }
+		'cmd_sel_same_ext' { state.select_same_ext() }
+		'cmd_pattern_sel' { state.open_pattern_select_modal(false) }
+		'cmd_calc_dir_size' { state.calc_selected_dir_size() }
+		'cmd_properties' { state.open_selected_properties() }
+		'cmd_run_elevated' { state.open_selected_elevated(true) }
+		'cmd_create_junction' { state.create_link_from_other(true) }
+		'cmd_create_symlink' { state.create_link_from_other(false) }
+		'cmd_empty_trash' { state.open_empty_trash_confirm() }
+		'cmd_checksum_suite' { state.open_checksum_suite() }
+		'cmd_shortcuts' { state.modal = .shortcuts }
 		'cmd_theme_yellow' { state.set_theme_accent('yellow') }
 		'cmd_theme_cyan' { state.set_theme_accent('cyan') }
 		'cmd_theme_red' { state.set_theme_accent('red') }
@@ -2083,7 +2168,11 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 }
 
 fn handle_dynamic_event(mut state app.AppState, id string) {
-	if id.starts_with('pal_cmd_') {
+	if id.starts_with('ws_load_') {
+		state.load_named_layout(id[8..].int())
+	} else if id.starts_with('ws_del_') {
+		state.delete_named_layout(id[7..].int())
+	} else if id.starts_with('pal_cmd_') {
 		run_palette_command(mut state, id[8..])
 	} else if id.starts_with('cmp_row_') {
 		idx := id[8..].int()
@@ -3102,6 +3191,53 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			}
 			.y { ui.consume_key(); state.redo_last_op(); ui.refresh(); return }
 			.t { ui.consume_key(); state.new_tab(); ui.refresh(); return }
+			.w {
+				if state.modal == .none {
+					ui.consume_key()
+					state.close_tab(state.active_tab_idx)
+					ui.refresh()
+					return
+				}
+			}
+			.tab {
+				ui.consume_key()
+				state.cycle_tab(if ev.shift { -1 } else { 1 })
+				ui.refresh()
+				return
+			}
+			.i {
+				if state.modal == .none {
+					ui.consume_key()
+					state.invert_selection()
+					ui.refresh()
+					return
+				}
+			}
+			.b {
+				if state.modal == .none {
+					ui.consume_key()
+					state.toggle_flat_view()
+					ui.refresh()
+					return
+				}
+			}
+			.d {
+				if state.modal == .none {
+					ui.consume_key()
+					state.pin_path(state.active_pane_ref().path)
+					state.push_toast('PINNED FOLDER', 'yellow')
+					ui.refresh()
+					return
+				}
+			}
+			.equal {
+				if state.modal == .none {
+					ui.consume_key()
+					state.mirror_pane_to_other()
+					ui.refresh()
+					return
+				}
+			}
 			.g { ui.consume_key(); state.toggle_view_mode(state.active_pane); ui.refresh(); return }
 			.h {
 				ui.consume_key()
@@ -3186,6 +3322,23 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 		}
 	}
 
+	if ev.alt && !ev.ctrl && !ev.cmd && state.modal == .none {
+		match ev.code {
+			.left { ui.consume_key(); state.go_back(state.active_pane); ui.refresh(); return }
+			.right { ui.consume_key(); state.go_forward(state.active_pane); ui.refresh(); return }
+			.up { ui.consume_key(); state.go_up(state.active_pane); ui.refresh(); return }
+			.enter { ui.consume_key(); state.open_selected_properties(); ui.refresh(); return }
+			else {}
+		}
+	}
+	if ev.shift && !ev.ctrl && !ev.alt && state.modal == .none && state.mode == .browser {
+		if ev.code == .e {
+			ui.consume_key()
+			state.select_same_ext()
+			ui.refresh()
+			return
+		}
+	}
 	if state.modal != .none {
 		return
 	}
@@ -3366,7 +3519,11 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			ui.consume_key()
 			if state.mode == .browser || state.mode == .spatial {
 				if sel := state.active_pane_ref().selected_entry() {
-					state.toggle_select_path(sel.path)
+					if sel.kind == .dir {
+						state.calc_selected_dir_size()
+					} else {
+						state.toggle_select_path(sel.path)
+					}
 				}
 			}
 		}
@@ -3391,6 +3548,7 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			ui.consume_key()
 			state.focus_pane(if state.active_pane == .left { .right } else { .left })
 		}
+		.f1 { ui.consume_key(); state.modal = .shortcuts }
 		.f2 { ui.consume_key(); state.open_rename_modal() }
 		.f5 { ui.consume_key(); state.enqueue_copy_to_other() }
 		.f6 { ui.consume_key(); state.enqueue_move_to_other() }

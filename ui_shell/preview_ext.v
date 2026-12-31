@@ -158,3 +158,114 @@ pub fn build_diff_preview(id string, diff_text string, frame ui.Rect, p Palette)
 		ui.scroll('${id}_scroll', ui.rect(2, 2, frame.width - 4, frame.height - 4), p.bg_root, els),
 	])
 }
+
+// build_csv_preview renders CSV/TSV rows as a compact neon grid table.
+pub fn build_csv_preview(id string, raw string, is_tsv bool, frame ui.Rect, p Palette) ui.Element {
+	sep := if is_tsv { '\t' } else { ',' }
+	lines := raw.split_into_lines().filter(it.trim_space().len > 0)
+	max_rows := if lines.len < 60 { lines.len } else { 60 }
+	mut els := []ui.Element{}
+	mut y := 6.0
+	for r := 0; r < max_rows; r++ {
+		cols := lines[r].split(sep)
+		show_cols := if cols.len < 4 { cols.len } else { 4 }
+		col_w := if show_cols > 0 { math.max(48.0, (frame.width - 18.0) / f64(show_cols)) } else { frame.width - 18.0 }
+		bg := if r == 0 { p.bg_surface_hi } else if r % 2 == 0 { p.bg_root } else { p.bg_surface }
+		mut row_kids := []ui.Element{}
+		for c := 0; c < show_cols; c++ {
+			cell := text_trunc(cols[c].trim_space().trim('"'), math.max(6, int(col_w / 6.0)))
+			row_kids << ui.label('${id}_c_${r}_${c}', cell, ui.rect(f64(c) * col_w + 4, 1, col_w - 6, 14), ui.TextStyle{
+				color:       if r == 0 { p.yellow } else if c == 0 { p.cyan } else { p.ink }
+				size:        8
+				font_family: mono_font
+				bold:        r == 0
+			})
+		}
+		els << ui.view('${id}_r_${r}', ui.rect(2, y, frame.width - 10, 16), box_flat(bg, 1), row_kids)
+		y += 17.0
+	}
+	return ui.view(id, frame, box_bordered(p.bg_root, p.border_soft, 4, 1), [
+		ui.scroll('${id}_scroll', ui.rect(2, 2, frame.width - 4, frame.height - 4), p.bg_root, els),
+	])
+}
+
+// build_json_preview pretty-prints raw JSON with semantic key/string/number colors.
+pub fn build_json_preview(id string, raw string, frame ui.Rect, p Palette) ui.Element {
+	mut formatted := []string{}
+	mut indent := 0
+	mut cur := ''
+	mut in_str := false
+	mut esc := false
+	for ch in raw.bytes() {
+		if formatted.len >= 180 {
+			break
+		}
+		if in_str {
+			cur += ch.ascii_str()
+			if esc {
+				esc = false
+			} else if ch == `\\` {
+				esc = true
+			} else if ch == `"` {
+				in_str = false
+			}
+			continue
+		}
+		match ch {
+			`"` {
+				in_str = true
+				cur += '"'
+			}
+			`{`, `[` {
+				cur += ch.ascii_str()
+				formatted << '  '.repeat(indent) + cur.trim_space()
+				cur = ''
+				if indent < 6 { indent++ }
+			}
+			`}`, `]` {
+				if cur.trim_space().len > 0 {
+					formatted << '  '.repeat(indent) + cur.trim_space()
+					cur = ''
+				}
+				if indent > 0 { indent-- }
+				cur = ch.ascii_str()
+			}
+			`,` {
+				cur += ','
+				formatted << '  '.repeat(indent) + cur.trim_space()
+				cur = ''
+			}
+			`\n`, `\r`, `\t`, ` ` {
+				if cur.len > 0 && cur[cur.len - 1] != ` ` {
+					cur += ' '
+				}
+			}
+			else {
+				cur += ch.ascii_str()
+			}
+		}
+	}
+	if cur.trim_space().len > 0 {
+		formatted << '  '.repeat(indent) + cur.trim_space()
+	}
+	mut els := []ui.Element{}
+	mut y := 6.0
+	for i, line in formatted {
+		col := if line.contains('":') {
+			p.cyan
+		} else if line.trim_space() in ['{', '}', '[', '],', '},', ']'] {
+			p.yellow
+		} else {
+			p.green
+		}
+		els << ui.label('${id}_j_${i}', text_trunc(line, 44), ui.rect(6, y, frame.width - 16, 13), ui.TextStyle{
+			color:       col
+			size:        8
+			font_family: mono_font
+		})
+		y += 13.0
+	}
+	return ui.view(id, frame, box_bordered(p.bg_root, p.border_soft, 4, 1), [
+		ui.scroll('${id}_scroll', ui.rect(2, 2, frame.width - 4, frame.height - 4), p.bg_root, els),
+	])
+}

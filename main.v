@@ -31,7 +31,7 @@ fn on_scroll(id string) {
 
 fn on_drop(ev ui.DropEvent) {
 	if ev.paths.len > 0 {
-		atlas_app.open_external_path(ev.paths[0])
+		atlas_app.handle_external_drop(ev.paths)
 		ui.refresh()
 	}
 }
@@ -90,17 +90,27 @@ fn schedule_tick() {
 }
 
 fn main() {
+	mut first_arg := ''
+	for arg in os.args[1..] {
+		if !arg.starts_with('-') && arg.len > 0 {
+			first_arg = arg
+			break
+		}
+	}
+	if '--demo' !in os.args {
+		cfg := app.load_config(app.config_path())
+		if cfg.single_instance && !fs.acquire_single_instance(first_arg) {
+			exit(0)
+		}
+	}
 	if '--demo' in os.args {
 		atlas_app = app.new_demo_state()
 	} else {
 		atlas_app = app.new_local_state()
 	}
 	// Support Explorer "Open in ATLAS" (%1 / %V) and CLI folder/file arguments.
-	for arg in os.args[1..] {
-		if !arg.starts_with('-') && arg.len > 0 {
-			atlas_app.open_external_path(arg)
-			break
-		}
+	if first_arg.len > 0 {
+		atlas_app.open_external_path(first_arg)
 	}
 	if sheet := ui.parse_stylesheet(ui_shell.atlas_stylesheet()) {
 		ui.set_global_stylesheet(sheet)

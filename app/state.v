@@ -19,7 +19,13 @@ pub enum ModalKind {
 	add_tag
 	goto_path
 	confirm_delete
+	confirm_empty_trash
+	pattern_select
 	recent_dirs
+	workspaces
+	save_layout
+	shortcuts
+	checksum_suite
 	conflict
 	updater
 	command_palette
@@ -150,6 +156,7 @@ pub mut:
 	recent_dirs      []string
 	toast_msg        string
 	toast_color      string = 'cyan'
+	toast_undo       bool
 	toast_expires    i64
 	active_tag       string // '' = all categories; 'dir'/'media'/'code'/'archive'/'link' filters pane
 	custom_tags      map[string][]string
@@ -194,6 +201,7 @@ pub mut:
 	conflict_kind        string // 'copy' | 'move'
 	conflict_src         string
 	conflict_dst         string
+	conflict_dst_dir     string
 	conflict_remaining   []string
 	conflict_apply_all   bool
 	search_sel       int = -1
@@ -283,6 +291,53 @@ pub mut:
 	pane_split       f64 = 0.50
 	config_dirty     bool
 	drag_split       string // '' | 'side' | 'insp' | 'pane' | 'dock'
+	folders_first    bool = true
+	sync_panes       bool
+	single_instance  bool = true
+	sync_guard       bool
+	flat_view_left   bool
+	flat_view_right  bool
+	flat_loading     bool
+	flat_req_id      int
+	flat_pending_ready   bool
+	flat_pending_req     int
+	flat_pending_side    domain.PaneSide
+	flat_pending_path    string
+	flat_pending_entries []domain.Entry
+	named_layouts    []string
+	folder_views     map[string]string
+	checksum_suite   ops.ChecksumSuite
+	checksum_ready   bool
+	checksum_loading bool
+	checksum_req_id  int
+	checksum_pending_ready bool
+	checksum_pending_req   int
+	checksum_pending_suite ops.ChecksumSuite
+	checksum_pending_err   string
+	batch_rule       ops.BatchRenameRule
+	batch_preview    []ops.BatchRenamePreview
+	batch_rule_error string
+	wsl_distros      []string
+	wsl_probe_ready  bool
+	wsl_pending_distros []string
+	onedrive_dir     string
+	av_req_id        int
+	av_pending_ready bool
+	av_pending_req   int
+	av_pending_path  string
+	av_pending_meta  string
+	bg_toast_ready   bool
+	bg_toast_msg     string
+	bg_toast_color   string
+	bg_toast_undo    bool
+	drag_entry_path  string
+	drag_entry_name  string
+	drag_entry_side  domain.PaneSide
+	drag_start_x     f64
+	drag_start_y     f64
+	drag_cur_x       f64
+	drag_cur_y       f64
+	drag_active      bool
 }
 
 fn build_quick_dirs(demo bool, provider domain.FileSystemProvider) []domain.Bookmark {
@@ -374,6 +429,10 @@ pub fn new_local_state() &AppState {
 	state.navigate(.left, start, true)
 	state.navigate(.right, parent, true)
 	state.quick_dirs = build_quick_dirs(false, state.provider)
+	state.onedrive_dir = fs.detect_onedrive_dir()
+	if state.onedrive_dir.len > 0 {
+		state.quick_dirs << domain.Bookmark{ label: 'OneDrive', path: state.onedrive_dir, tag: 'dir' }
+	}
 	state.left.view_mode = .grid
 	state.right.view_mode = .grid
 	state.apply_persisted_config()
@@ -383,6 +442,17 @@ pub fn new_local_state() &AppState {
 	state.terminal_label = if _, lbl := fs.find_terminal() { lbl } else { 'Terminal' }
 	state.everything = fs.probe_everything()
 	state.rclone_status = fs.probe_rclone()
+	// Probe WSL distros off the startup path; bookmarks are appended on the UI thread in tick().
+	spawn fn [mut state] () {
+		distros := fs.probe_wsl_distros()
+		if distros.len > 0 {
+			state.scan_mu.lock()
+			state.wsl_distros = distros
+			state.wsl_pending_distros = distros.clone()
+			state.wsl_probe_ready = true
+			state.scan_mu.unlock()
+		}
+	}()
 	db_dir := os.join_path(os.getwd(), '.atlas')
 	os.mkdir_all(db_dir) or {}
 	state.init_index(os.join_path(db_dir, 'atlas.db'))
@@ -405,6 +475,26 @@ pub fn palette_commands(state &AppState) []PaletteCommand {
 		PaletteCommand{ id: 'cmd_mode_plugins', title: 'Switch to Plugins & Extensions', shortcut: 'Ctrl+6', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_goto_path', title: 'Go to path / folder...', shortcut: 'Ctrl+L', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_recent_dirs', title: 'Open Recent Folders jump list', shortcut: 'Ctrl+P', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_workspaces', title: 'Saved Layouts / Workspaces...', shortcut: '', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_save_layout', title: 'Save current dual-pane layout...', shortcut: '', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_mirror_pane', title: 'Mirror active pane to opposite pane', shortcut: 'Ctrl+=', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_sync_panes', title: 'Toggle locked Sync Panes navigation', shortcut: '', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_toggle_single_instance', title: 'Toggle Single-Instance mode (forward new launches)', shortcut: '', group: 'SYS' },
+		PaletteCommand{ id: 'cmd_flat_view', title: 'Toggle Flat / Branch View (recursive files)', shortcut: 'Ctrl+B', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_folders_first', title: 'Toggle Folders First sorting', shortcut: '', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_sort_ext', title: 'Sort active pane by Extension', shortcut: '', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_sort_count', title: 'Sort active pane by Item Count', shortcut: '', group: 'VIEW' },
+		PaletteCommand{ id: 'cmd_invert_sel', title: 'Invert selection in active pane', shortcut: 'Ctrl+I', group: 'SEL' },
+		PaletteCommand{ id: 'cmd_sel_same_ext', title: 'Select all files with same extension', shortcut: 'Shift+E', group: 'SEL' },
+		PaletteCommand{ id: 'cmd_pattern_sel', title: 'Select / Deselect by glob pattern...', shortcut: '+', group: 'SEL' },
+		PaletteCommand{ id: 'cmd_calc_dir_size', title: 'Calculate selected folder size', shortcut: 'Space', group: 'INFO' },
+		PaletteCommand{ id: 'cmd_properties', title: 'Open Windows Properties sheet', shortcut: 'Alt+Enter', group: 'OS' },
+		PaletteCommand{ id: 'cmd_run_elevated', title: 'Open elevated PowerShell here (Admin)', shortcut: '', group: 'OS' },
+		PaletteCommand{ id: 'cmd_create_junction', title: 'Create NTFS Junction in opposite pane', shortcut: '', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_create_symlink', title: 'Create Symlink in opposite pane', shortcut: '', group: 'FILE' },
+		PaletteCommand{ id: 'cmd_empty_trash', title: 'Empty Windows Recycle Bin...', shortcut: '', group: 'SAFE' },
+		PaletteCommand{ id: 'cmd_checksum_suite', title: 'Checksum suite (MD5/SHA-1/256/512)', shortcut: '', group: 'INFO' },
+		PaletteCommand{ id: 'cmd_shortcuts', title: 'Keyboard shortcuts cheat sheet', shortcut: 'F1', group: 'HELP' },
 		PaletteCommand{ id: 'cmd_theme_yellow', title: 'Accent theme: Cyberpunk Yellow', shortcut: '', group: 'THEME' },
 		PaletteCommand{ id: 'cmd_theme_cyan', title: 'Accent theme: Netrunner Cyan', shortcut: '', group: 'THEME' },
 		PaletteCommand{ id: 'cmd_theme_red', title: 'Accent theme: Arasaka Red', shortcut: '', group: 'THEME' },
@@ -508,8 +598,7 @@ pub fn (mut s AppState) switch_tab(idx int) {
 	s.sync_active_tab()
 	s.active_tab_idx = idx
 	t := s.tabs[idx]
-	s.navigate(.left, t.left_path, false)
-	s.navigate(.right, t.right_path, false)
+	s.navigate_pair(t.left_path, t.right_path, false)
 	s.status = 'Tab: ${t.title}'
 }
 
@@ -541,8 +630,7 @@ pub fn (mut s AppState) close_tab(idx int) {
 		s.active_tab_idx = s.tabs.len - 1
 	}
 	t := s.tabs[s.active_tab_idx]
-	s.navigate(.left, t.left_path, false)
-	s.navigate(.right, t.right_path, false)
+	s.navigate_pair(t.left_path, t.right_path, false)
 }
 
 pub fn (mut s AppState) pin_current_dir(side domain.PaneSide) {
@@ -566,6 +654,7 @@ pub fn (mut s AppState) toggle_view_mode(side domain.PaneSide) {
 	mut pane := if side == .left { &s.left } else { &s.right }
 	pane.view_mode = if pane.view_mode == .list { .grid } else { .list }
 	pane.scroll_offset = 0
+	s.remember_folder_view(side)
 	s.config_dirty = true
 	s.status = 'View mode: ${if pane.view_mode == .grid { 'GRID' } else { 'LIST' }}'
 }
@@ -697,7 +786,30 @@ pub fn (s &AppState) other_pane_ref() &PaneState {
 	return if s.active_pane == .left { &s.right } else { &s.left }
 }
 
+pub fn (mut s AppState) navigate_pair(left_path string, right_path string, push_history bool) {
+	prev := s.sync_guard
+	s.sync_guard = true
+	s.navigate(.left, left_path, push_history)
+	s.navigate(.right, right_path, push_history)
+	s.sync_guard = prev
+}
+
 pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history bool) {
+	was_flat := if side == .left { s.flat_view_left } else { s.flat_view_right }
+	if was_flat {
+		s.scan_mu.lock()
+		s.flat_req_id++
+		s.flat_pending_ready = false
+		s.flat_pending_entries = []domain.Entry{}
+		s.flat_loading = false
+		s.scan_mu.unlock()
+	}
+	if side == .left {
+		s.flat_view_left = false
+	} else {
+		s.flat_view_right = false
+	}
+	s.restore_folder_view(side, path)
 	mut pane := if side == .left { &s.left } else { &s.right }
 	// Support true in-app browsing inside .zip/.7z/.tar.gz archives (path format: archive.zip::subdir)
 	if !s.using_demo && path.contains('::') {
@@ -786,6 +898,15 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	s.apply_filter(side)
 	s.sync_active_tab()
 	s.record_recent_dir(pane.path)
+	if !s.sync_guard && s.sync_panes && !pane.path.contains('::') {
+		other := if side == .left { domain.PaneSide.right } else { domain.PaneSide.left }
+		other_pane := if other == .left { &s.left } else { &s.right }
+		if other_pane.path != pane.path {
+			s.sync_guard = true
+			s.navigate(other, pane.path, push_history)
+			s.sync_guard = false
+		}
+	}
 	s.search_scope_root = ''
 	s.config_dirty = true
 	if has_more {
@@ -1137,12 +1258,12 @@ pub fn (mut s AppState) apply_filter(side domain.PaneSide) {
 		if s.active_tag.len > 0 && domain.asset_category(e) != s.active_tag {
 			continue
 		}
-		if needle.len > 0 && !e.name.to_lower().contains(needle) && !e.extension.contains(needle) {
+		if needle.len > 0 && !(if e.display_name.len > 0 { e.display_name } else { e.name }).to_lower().contains(needle) && !e.extension.contains(needle) {
 			continue
 		}
 		filtered << e
 	}
-	domain.sort_entries_in_place(mut filtered, pane.sort_field, pane.sort_dir)
+	domain.sort_entries_with_options(mut filtered, pane.sort_field, pane.sort_dir, s.folders_first)
 	pane.filtered = filtered
 	if pane.filtered.len == 0 {
 		pane.selected_idx = -1
@@ -1379,6 +1500,7 @@ pub fn (mut s AppState) go_up(side domain.PaneSide) {
 pub fn (mut s AppState) push_toast(msg string, color string) {
 	s.toast_msg = msg
 	s.toast_color = color
+	s.toast_undo = false
 	s.toast_expires = time.now().unix() + 3
 }
 
@@ -1454,6 +1576,7 @@ pub fn (mut s AppState) toggle_sort(side domain.PaneSide, field domain.SortField
 		pane.sort_dir = .asc
 	}
 	s.apply_filter(side)
+	s.remember_folder_view(side)
 }
 
 pub fn (mut s AppState) move_selection(delta int, visible_rows int, cols int) {
@@ -1568,6 +1691,12 @@ pub fn (mut s AppState) confirm_modal(input string) {
 				return
 			}
 			s.apply_batch_rename(trimmed)
+		}
+		.pattern_select {
+			s.apply_pattern_select(trimmed)
+		}
+		.save_layout {
+			s.save_named_layout(trimmed)
 		}
 		.rename {
 			entry := s.active_pane_ref().selected_entry() or {
@@ -1756,7 +1885,105 @@ pub fn (mut s AppState) tick() bool {
 		s.update_done_ready = false
 		s.update_installing = false
 	}
+	got_bg_toast := s.bg_toast_ready
+	mut bg_toast_msg := ''
+	mut bg_toast_color := ''
+	mut bg_toast_undo := false
+	if got_bg_toast {
+		bg_toast_msg = s.bg_toast_msg
+		bg_toast_color = s.bg_toast_color
+		bg_toast_undo = s.bg_toast_undo
+		s.bg_toast_ready = false
+		s.bg_toast_msg = ''
+	}
+	got_wsl_probe := s.wsl_probe_ready
+	mut wsl_pending := []string{}
+	if got_wsl_probe {
+		wsl_pending = s.wsl_pending_distros.clone()
+		s.wsl_pending_distros = []string{}
+		s.wsl_probe_ready = false
+	}
+	got_cs := s.checksum_pending_ready && s.checksum_pending_req == s.checksum_req_id
+	mut cs_suite := ops.ChecksumSuite{}
+	mut cs_err := ''
+	if got_cs {
+		cs_suite = s.checksum_pending_suite
+		cs_err = s.checksum_pending_err
+		s.checksum_pending_ready = false
+		s.checksum_pending_err = ''
+		s.checksum_loading = false
+	} else if s.checksum_pending_ready {
+		s.checksum_pending_ready = false
+		s.checksum_loading = false
+	}
+	got_av := s.av_pending_ready && s.av_pending_req == s.av_req_id
+	mut av_path := ''
+	mut av_meta := ''
+	if got_av {
+		av_path = s.av_pending_path
+		av_meta = s.av_pending_meta
+		s.av_pending_ready = false
+		s.av_pending_path = ''
+		s.av_pending_meta = ''
+	} else if s.av_pending_ready {
+		s.av_pending_ready = false
+	}
 	s.scan_mu.unlock()
+	if got_bg_toast && bg_toast_msg.len > 0 {
+		if bg_toast_undo {
+			s.push_toast_undo(bg_toast_msg, bg_toast_color)
+		} else {
+			s.push_toast(bg_toast_msg, bg_toast_color)
+		}
+		changed = true
+	}
+	if got_wsl_probe && wsl_pending.len > 0 {
+		for d in wsl_pending {
+			wsl_p := '//wsl$/${d}'
+			mut exists := false
+			for bm in s.bookmarks {
+				if bm.path == wsl_p {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				s.bookmarks << domain.Bookmark{ label: 'WSL: ${d}', path: wsl_p, tag: 'code' }
+			}
+		}
+		changed = true
+	}
+	if got_cs {
+		if cs_err.len > 0 {
+			s.status = 'Checksum error: ${cs_err}'
+			s.push_toast('CHECKSUM FAILED', 'red')
+		} else {
+			s.checksum_suite = cs_suite
+			s.preview_hash = cs_suite.sha256
+			s.checksum_ready = true
+			s.modal = .checksum_suite
+			s.status = 'Computed MD5 / SHA-1 / SHA-256 / SHA-512 for ${cs_suite.name}.'
+		}
+		changed = true
+	}
+	if got_av {
+		mut cur_path := ''
+		mut sel_name := ''
+		mut sel_size := ''
+		if sel := s.active_pane_ref().selected_entry() {
+			cur_path = sel.path
+			sel_name = sel.name
+			sel_size = domain.format_bytes(sel.size)
+		}
+		if cur_path == av_path {
+			if av_meta.len > 0 {
+				s.preview_text = 'Media: ${sel_name}\nSize: ${sel_size}\n${av_meta}'
+			} else {
+				s.preview_text = 'Media: ${sel_name}\nSize: ${sel_size}\nType: media (ffprobe metadata unavailable)'
+			}
+			changed = true
+		}
+	}
 	if got_update {
 		s.update_info = update_res
 		s.update_available = update_res.available
@@ -1805,6 +2032,40 @@ pub fn (mut s AppState) tick() bool {
 		s.apply_cached_dir_stats(.left)
 		s.apply_cached_dir_stats(.right)
 		changed = true
+	}
+	// Drain single-instance forwarded folder launches.
+	if s.single_instance && !s.using_demo {
+		forwarded := fs.drain_single_instance_inbox()
+		for fp in forwarded {
+			s.new_tab()
+			s.open_external_path(fp)
+			s.push_toast('Opened ${os.file_name(fp)}', 'cyan')
+			changed = true
+		}
+	}
+	// Drain completed Flat / Branch view scan results.
+	s.scan_mu.lock()
+	got_flat := s.flat_pending_ready && s.flat_pending_req == s.flat_req_id
+	mut flat_side := s.flat_pending_side
+	mut flat_path := s.flat_pending_path
+	mut flat_entries := []domain.Entry{}
+	if got_flat {
+		flat_entries = s.flat_pending_entries.clone()
+		s.flat_pending_entries = []domain.Entry{}
+		s.flat_pending_ready = false
+	}
+	s.scan_mu.unlock()
+	if got_flat {
+		mut fp := if flat_side == .left { &s.left } else { &s.right }
+		flat_on := if flat_side == .left { s.flat_view_left } else { s.flat_view_right }
+		if flat_on && fp.path == flat_path {
+			fp.entries = flat_entries
+			fp.scroll_offset = 0
+			s.apply_filter(flat_side)
+			s.status = 'Flat View: ${fp.filtered.len} file(s) under ${flat_path}'
+			s.push_toast('FLAT: ${fp.filtered.len} files', 'green')
+			changed = true
+		}
 	}
 	s.scan_mu.lock()
 	got_git := s.git_pending_ready && s.git_pending_req == s.git_req_id
@@ -1948,6 +2209,16 @@ pub fn (mut s AppState) apply_persisted_config() {
 	s.insp_w = cfg.insp_w
 	s.dock_h = cfg.dock_h
 	s.pane_split = cfg.pane_split
+	s.folders_first = cfg.folders_first
+	s.sync_panes = cfg.sync_panes
+	s.single_instance = cfg.single_instance
+	s.named_layouts = cfg.named_layouts.clone()
+	for fv in cfg.folder_views {
+		parts := fv.split('|')
+		if parts.len >= 4 {
+			s.folder_views[parts[0].to_lower()] = '${parts[1]}|${parts[2]}|${parts[3]}'
+		}
+	}
 	s.theme_accent = if cfg.theme_accent.len > 0 { cfg.theme_accent } else { 'yellow' }
 	s.left.view_mode = if cfg.left_view_grid { .grid } else { .list }
 	s.right.view_mode = if cfg.right_view_grid { .grid } else { .list }
@@ -1973,8 +2244,7 @@ pub fn (mut s AppState) apply_persisted_config() {
 		if restored.len > 0 {
 			s.tabs = restored
 			s.active_tab_idx = 0
-			s.navigate(.left, restored[0].left_path, true)
-			s.navigate(.right, restored[0].right_path, true)
+			s.navigate_pair(restored[0].left_path, restored[0].right_path, true)
 			s.tabs[0].title = restored[0].title
 		}
 	}
@@ -2012,6 +2282,18 @@ pub fn (s &AppState) persist_config() {
 		.plugins { 'plugins' }
 		.compare { 'compare' }
 	}
+	mut fv_list := []string{}
+	mut fv_keys := []string{cap: s.folder_views.len}
+	for k, _ in s.folder_views {
+		fv_keys << k
+	}
+	fv_keys.sort()
+	for k in fv_keys {
+		if fv_list.len >= 100 {
+			break
+		}
+		fv_list << '${k}|${s.folder_views[k]}'
+	}
 	save_config(config_path(), PersistedConfig{
 		high_contrast:    s.high_contrast
 		reduced_effects:  s.reduced_effects
@@ -2019,6 +2301,9 @@ pub fn (s &AppState) persist_config() {
 		show_hidden:      s.show_hidden
 		use_trash:        s.use_trash
 		compact_density:  s.density == .compact
+		folders_first:    s.folders_first
+		sync_panes:       s.sync_panes
+		single_instance:  s.single_instance
 		side_w:           s.side_w
 		insp_w:           s.insp_w
 		dock_h:           s.dock_h
@@ -2029,6 +2314,8 @@ pub fn (s &AppState) persist_config() {
 		last_mode:        mode_name
 		saved_tabs:       saved_tabs
 		recent_dirs:      s.recent_dirs
+		named_layouts:    s.named_layouts
+		folder_views:     fv_list
 	}) or {}
 }
 
@@ -2405,10 +2692,14 @@ pub fn (mut s AppState) verify_hash_against_clipboard(clip string) {
 }
 
 pub fn (mut s AppState) enqueue_transfer_checked(kind string, src_paths []string) {
+	dst_dir := s.other_pane_ref().path
+	s.enqueue_transfer_to(kind, src_paths, dst_dir)
+}
+
+pub fn (mut s AppState) enqueue_transfer_to(kind string, src_paths []string, dst_dir string) {
 	if src_paths.len == 0 {
 		return
 	}
-	dst_dir := s.other_pane_ref().path
 	op_kind := if kind == 'move' { ops.JobKind.move } else { ops.JobKind.copy }
 	mut queued := 0
 	for i, sp in src_paths {
@@ -2418,6 +2709,7 @@ pub fn (mut s AppState) enqueue_transfer_checked(kind string, src_paths []string
 			s.conflict_kind = kind
 			s.conflict_src = sp
 			s.conflict_dst = dst
+			s.conflict_dst_dir = dst_dir
 			s.conflict_remaining = if i + 1 < src_paths.len { src_paths[i + 1..].clone() } else { []string{} }
 			s.conflict_apply_all = false
 			s.modal = .conflict
@@ -2440,7 +2732,13 @@ pub fn (mut s AppState) resolve_conflict_choice(choice string) {
 		else { ops.ConflictPolicy.skip }
 	}
 	op_kind := if s.conflict_kind == 'move' { ops.JobKind.move } else { ops.JobKind.copy }
-	dst_dir := if s.conflict_dst.len > 0 { domain.parent_path(s.conflict_dst) } else { s.other_pane_ref().path }
+	dst_dir := if s.conflict_dst_dir.len > 0 {
+		s.conflict_dst_dir
+	} else if s.conflict_dst.len > 0 {
+		domain.parent_path(s.conflict_dst)
+	} else {
+		s.other_pane_ref().path
+	}
 	if choice != 'skip' && s.conflict_src.len > 0 {
 		s.engine.enqueue(op_kind, s.conflict_src, s.conflict_dst, policy)
 	}
@@ -2449,6 +2747,7 @@ pub fn (mut s AppState) resolve_conflict_choice(choice string) {
 	kind := s.conflict_kind
 	s.conflict_src = ''
 	s.conflict_dst = ''
+	s.conflict_dst_dir = ''
 	s.conflict_remaining = []string{}
 	s.modal = .none
 	if rem.len == 0 {
@@ -2463,7 +2762,7 @@ pub fn (mut s AppState) resolve_conflict_choice(choice string) {
 		s.push_toast('Applied ${choice.replace('_', ' ')} to remaining ${rem.len} item(s)', 'cyan')
 		return
 	}
-	s.enqueue_transfer_checked(kind, rem)
+	s.enqueue_transfer_to(kind, rem, dst_dir)
 }
 
 pub fn (mut s AppState) compute_selected_hash() {
@@ -2660,6 +2959,10 @@ pub fn (mut s AppState) refresh_preview() {
 		return
 	}
 	s.preview_cache_key = cache_key
+	s.scan_mu.lock()
+	s.av_req_id++
+	av_req := s.av_req_id
+	s.scan_mu.unlock()
 	s.preview_img_path = ''
 	s.preview_img_meta = ''
 	s.preview_hex_bytes = []u8{}
@@ -2692,10 +2995,27 @@ pub fn (mut s AppState) refresh_preview() {
 	if !s.using_demo && entry.extension in ['png', 'jpg', 'jpeg', 'bmp', 'gif'] && os.exists(entry.path) {
 		s.preview_img_path = entry.path
 		if m := fs.read_image_meta(entry.path) {
-			s.preview_img_meta = m.detail
+			s.preview_img_meta = if m.exif.len > 0 { '${m.detail}\n${m.exif}' } else { m.detail }
 		}
 		meta_line := if s.preview_img_meta.len > 0 { '\n${s.preview_img_meta}' } else { '' }
 		s.preview_text = 'Image: ${entry.name}${meta_line}\nSize: ${domain.format_bytes(entry.size)}\nModified: ${entry.formatted_modified()}'
+		return
+	}
+	if !s.using_demo && entry.extension in ['mp4', 'mkv', 'mov', 'avi', 'webm', 'mp3', 'flac', 'wav', 'ogg', 'm4a'] && os.exists(entry.path) {
+		req := av_req
+		path_copy := entry.path
+		s.preview_text = 'Media: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nReading media metadata...'
+		spawn fn [mut s, path_copy, req] () {
+			meta := fs.read_av_meta(path_copy) or { '' }
+			s.scan_mu.lock()
+			if req == s.av_req_id {
+				s.av_pending_req = req
+				s.av_pending_path = path_copy
+				s.av_pending_meta = meta
+				s.av_pending_ready = true
+			}
+			s.scan_mu.unlock()
+		}()
 		return
 	}
 	if domain.is_text_ext(entry.extension) || s.using_demo {

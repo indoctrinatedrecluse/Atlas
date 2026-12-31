@@ -59,6 +59,8 @@ pub enum SortField {
 	size
 	modified
 	kind
+	ext
+	count
 }
 
 pub enum SortDir {
@@ -90,10 +92,11 @@ pub enum InspectorTab {
 // Entry is a platform-neutral filesystem entry (§7.1).
 pub struct Entry {
 pub:
-	provider_id string
-	path        string
-	name        string
-	kind        EntryKind
+	provider_id  string
+	path         string
+	name         string
+	display_name string // optional relative label (e.g. Flat View)
+	kind         EntryKind
 	size        i64
 	modified    i64 // Unix timestamp (seconds)
 	created     i64

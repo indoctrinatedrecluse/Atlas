@@ -94,17 +94,28 @@ pub fn sort_entries(entries []Entry, field SortField, dir SortDir) []Entry {
 
 // sort_entries_in_place sorts an owned slice without cloning it first.
 pub fn sort_entries_in_place(mut entries []Entry, field SortField, dir SortDir) {
-	entries.sort_with_compare(fn [field, dir] (a &Entry, b &Entry) int {
-		a_dir := a.kind == .dir
-		b_dir := b.kind == .dir
-		if a_dir != b_dir {
-			return if a_dir { -1 } else { 1 }
+	sort_entries_with_options(mut entries, field, dir, true)
+}
+
+fn entry_sort_label(e &Entry) string {
+	return if e.display_name.len > 0 { e.display_name.to_lower() } else { e.name.to_lower() }
+}
+
+// sort_entries_with_options supports toggling folders-first grouping plus ext/count sorts.
+pub fn sort_entries_with_options(mut entries []Entry, field SortField, dir SortDir, folders_first bool) {
+	entries.sort_with_compare(fn [field, dir, folders_first] (a &Entry, b &Entry) int {
+		if folders_first {
+			a_dir := a.kind == .dir
+			b_dir := b.kind == .dir
+			if a_dir != b_dir {
+				return if a_dir { -1 } else { 1 }
+			}
 		}
 		mut cmp := 0
 		match field {
 			.name {
-				al := a.name.to_lower()
-				bl := b.name.to_lower()
+				al := entry_sort_label(a)
+				bl := entry_sort_label(b)
 				cmp = if al < bl { -1 } else if al > bl { 1 } else { 0 }
 			}
 			.size {
@@ -118,14 +129,55 @@ pub fn sort_entries_in_place(mut entries []Entry, field SortField, dir SortDir) 
 				bk := kind_badge(*b)
 				cmp = if ak < bk { -1 } else if ak > bk { 1 } else { 0 }
 			}
+			.ext {
+				ae := if a.kind == .dir { '' } else { a.extension.to_lower() }
+				be := if b.kind == .dir { '' } else { b.extension.to_lower() }
+				cmp = if ae < be { -1 } else if ae > be { 1 } else { 0 }
+			}
+			.count {
+				cmp = if a.item_count < b.item_count { -1 } else if a.item_count > b.item_count { 1 } else { 0 }
+			}
 		}
 		if cmp == 0 {
-			al := a.name.to_lower()
-			bl := b.name.to_lower()
+			al := entry_sort_label(a)
+			bl := entry_sort_label(b)
 			cmp = if al < bl { -1 } else if al > bl { 1 } else { 0 }
 		}
 		return if dir == .asc { cmp } else { -cmp }
 	})
+}
+
+// glob_match performs simple case-insensitive * and ? glob matching for pattern selection.
+pub fn glob_match(pattern string, text string) bool {
+	p := pattern.to_lower()
+	t := text.to_lower()
+	if p.len == 0 || p == '*' {
+		return true
+	}
+	mut pi := 0
+	mut ti := 0
+	mut star := -1
+	mut match_i := 0
+	for ti < t.len {
+		if pi < p.len && (p[pi] == `?` || p[pi] == t[ti]) {
+			pi++
+			ti++
+		} else if pi < p.len && p[pi] == `*` {
+			star = pi
+			match_i = ti
+			pi++
+		} else if star != -1 {
+			pi = star + 1
+			match_i++
+			ti = match_i
+		} else {
+			return false
+		}
+	}
+	for pi < p.len && p[pi] == `*` {
+		pi++
+	}
+	return pi == p.len
 }
 
 // breadcrumbs splits a path into navigable (label, full_path) segments.

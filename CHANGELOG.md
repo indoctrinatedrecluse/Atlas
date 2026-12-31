@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-01
+
+### Added
+- **Windows OS clipboard (`CF_HDROP`) interop:** `Ctrl+C` / `Ctrl+X` publish `CF_HDROP` + `Preferred DropEffect` so files paste directly into Explorer, Discord, or VS Code, and `Ctrl+V` reads files copied/cut in Explorer right into ATLAS (while smartly recognizing ATLAS's own clipboard copy/cut).
+- **Multi-file external drop:** dropping one folder/archive opens it; dropping one or more files copies them into the active pane (skipping self/already-in-folder items).
+- **Native Windows OS actions:** Properties sheet (`Alt+Enter`), elevated PowerShell/app launch (`runas`), symlink creation, NTFS directory junctions (no admin required), and guarded Recycle Bin empty confirmation modal.
+- **Single-instance forwarding:** launching a second `atlas.exe <folder>` forwards the path into the running window as a new tab (toggleable in config / command palette).
+- **OneDrive & async WSL discovery:** adds OneDrive to Quick Access and probes WSL distros off the startup path using proper UTF-16LE decoding.
+- **Live Batch Rename Builder:** `BEFORE -> AFTER` preview modal with pattern tokens (`{name}`, `{n}`, `{ext}`), Find/Replace, Regex toggle, `KEEP`/`LOWER`/`UPPER`/`TITLE` case modes, `EXT ONLY` mode, invalid-character/reserved-DOS-name rejection, and on-disk collision blocking.
+- **Grouped undo/redo & 2-phase rename staging:** batch paste and batch rename now share an undo `group` with strict all-or-nothing rollback and group-boundary undo-stack trimming.
+- **Selection, sort & dual-pane power tools:** `Ctrl+I` invert selection, `Shift+E` select same extension, `+`/`-` glob pattern select modal, `SortField.ext`, `SortField.count`, `folders_first` toggle, `Ctrl+=` mirror pane, `sync_panes` locked navigation, `Ctrl+W` close tab, `Ctrl+Tab`/`Ctrl+Shift+Tab` cycle tabs, `Alt+Left`/`Right`/`Up` navigation, `Ctrl+D` pin folder, and `F1` keyboard shortcuts cheat sheet.
+- **Async Flat / Branch View (`Ctrl+B`) & On-Demand Folder Sizing (`Space`):** flattens nested files recursively using `display_name` (keeping `name` as the real basename) and calculates directory sizes off the UI thread.
+- **Async Checksum Suite & sidecar export:** single-pass streaming MD5, SHA-1, SHA-256, and SHA-512 modal with copy buttons and `.sha256` sidecar export; SHA-256 syncs back to the Inspector for clipboard match verification.
+- **Rich previews & metadata:** CSV/TSV table preview, pretty-printed JSON preview, zero-dep JPEG EXIF metadata (camera make/model, date), and async optional `ffprobe` audio/video metadata.
+- **Saved Layouts / Workspaces & Per-Folder View Memory:** snapshot/restore named dual-pane layouts and remember Grid/List + sort order per folder (sanitized & deterministically sorted in `config.toml`).
+- **1-click `UNDO` toast chip:** paste and batch-rename toasts include an inline `UNDO` button (plus `amber` accent color).
+
+### Fixed
+- Grid view skips inline image thumbnail decoding above 12 MB so scrolling raw photo folders stays responsive.
+- Fixed Windows `tcc` compilation for `ShellExecuteExW` / `SHEmptyRecycleBinW` via dynamic `shell32.dll` loading with cached function pointers and proper `CloseHandle()` cleanup.
+- Background checksum, AV metadata, WSL probe, and folder-size toast updates are now drained safely on the UI thread via `scan_mu`-guarded pending slots.
+- Pressing `Enter` in Batch Rename refreshes the live preview from the current input fields instead of immediately renaming.
+- Batch rename rollback now reverts already-committed renames on mid-loop failure so grouped undo/redo stays strictly all-or-nothing.
+- Conflict resolution tracks an explicit `conflict_dst_dir`, and `navigate_pair()` prevents `sync_panes` from clobbering tab or layout restores.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added
@@ -116,7 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.3...v1.0.4

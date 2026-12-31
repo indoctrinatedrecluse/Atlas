@@ -78,6 +78,16 @@ fn item_items(state &app.AppState, p Palette) []CtxItem {
 	}
 	if !is_dir && e.kind != .symlink && multi_n <= 1 {
 		items << ctx_item('ctx_hash', 'Compute SHA-256', '', p.green)
+		items << ctx_item('ctx_checksum_suite', 'Checksums (MD5/SHA-1/256/512)', '', p.green)
+	}
+	if is_dir && multi_n <= 1 {
+		items << ctx_item('ctx_calc_size', 'Calculate Folder Size', 'Space', p.cyan)
+		items << ctx_item('ctx_create_junction', 'Create Junction in Other Pane', '', p.magenta)
+	}
+	if multi_n <= 1 {
+		items << ctx_item('ctx_create_symlink', 'Create Symlink in Other Pane', '', p.magenta)
+		items << ctx_item('ctx_properties', 'Properties...', 'Alt+Enter', p.ink)
+		items << ctx_item('ctx_run_elevated', 'Open Elevated (Admin)', '', p.amber)
 	}
 	items << ctx_item('ctx_inspect', 'Show in Inspector', '', p.cyan)
 	items << ctx_sep('ctx_pin', if is_dir { 'Pin Folder to Workspaces' } else { 'Pin Containing Folder' }, '', p.yellow)
@@ -103,6 +113,14 @@ fn folder_items(state &app.AppState, p Palette) []CtxItem {
 	items << ctx_item('ctx_sort_size', 'Sort by Size', '', p.ink)
 	items << ctx_item('ctx_sort_mod', 'Sort by Modified', '', p.ink)
 	items << ctx_item('ctx_sort_kind', 'Sort by Type', '', p.ink)
+	items << ctx_item('ctx_sort_ext', 'Sort by Extension', '', p.ink)
+	items << ctx_item('ctx_sort_count', 'Sort by Item Count', '', p.ink)
+	items << ctx_item('ctx_folders_first', if state.folders_first { 'Folders First: ON' } else { 'Folders First: OFF' }, '', p.yellow)
+	items << ctx_sep('ctx_flat_view', 'Toggle Flat / Branch View', 'Ctrl+B', p.cyan)
+	items << ctx_item('ctx_invert_sel', 'Invert Selection', 'Ctrl+I', p.yellow)
+	items << ctx_item('ctx_pattern_sel', 'Select by Glob Pattern...', '+', p.yellow)
+	items << ctx_item('ctx_mirror_pane', 'Mirror Pane to Other', 'Ctrl+=', p.cyan)
+	items << ctx_item('ctx_empty_trash', 'Empty Recycle Bin...', '', p.red)
 	items << ctx_item('ctx_view_toggle', if pane.view_mode == .grid { 'Switch to List View' } else { 'Switch to Grid View' }, 'Ctrl+G', p.cyan)
 	items << ctx_item('ctx_toggle_hidden', if state.show_hidden { 'Hide Hidden Files' } else { 'Show Hidden Files' }, 'Ctrl+H', p.magenta)
 	items << ctx_sep('ctx_refresh', 'Refresh Pane', 'Ctrl+R', p.ink)

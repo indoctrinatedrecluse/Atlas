@@ -144,9 +144,16 @@ pub fn (mut s AppState) open_batch_rename_modal() {
 		s.status = 'Select one or more items first.'
 		return
 	}
+	s.batch_rule = ops.BatchRenameRule{
+		pattern:       '{name}'
+		case_mode:     'keep'
+		counter_start: 1
+		counter_pad:   2
+	}
+	s.refresh_batch_preview()
 	s.modal = .batch_rename
 	s.modal_input = 'item_{n}'
-	s.status = 'Pattern for ${items.len} item(s): use {n} for numbering, {name} for original stem.'
+	s.status = 'Batch Rename Builder: ${items.len} item(s) — live preview ready.'
 }
 
 pub fn (mut s AppState) apply_batch_rename(pattern string) {
@@ -444,7 +451,10 @@ pub fn (mut s AppState) clip_copy_selected() {
 	}
 	s.clip_paths = items.map(it.path)
 	s.clip_op = 'copy'
-	s.status = 'Copied ${items.len} item(s) to ATLAS clipboard (Ctrl+V to paste).'
+	os_ok := if !s.using_demo { fs.set_clipboard_files(s.clip_paths, false) } else { false }
+	suffix := if os_ok { ' + OS clipboard' } else { '' }
+	s.status = 'Copied ${items.len} item(s) to ATLAS clipboard${suffix} (Ctrl+V to paste).'
+	s.push_toast('Copied ${items.len} item(s)', 'yellow')
 }
 
 pub fn (mut s AppState) clip_cut_selected() {
@@ -455,7 +465,10 @@ pub fn (mut s AppState) clip_cut_selected() {
 	}
 	s.clip_paths = items.map(it.path)
 	s.clip_op = 'cut'
-	s.status = 'Cut ${items.len} item(s) — paste into a folder to move.'
+	os_ok := if !s.using_demo { fs.set_clipboard_files(s.clip_paths, true) } else { false }
+	suffix := if os_ok { ' + OS clipboard' } else { '' }
+	s.status = 'Cut ${items.len} item(s)${suffix} — paste into a folder to move.'
+	s.push_toast('Cut ${items.len} item(s)', 'magenta')
 }
 
 pub fn (mut s AppState) clip_clear() {
@@ -463,19 +476,59 @@ pub fn (mut s AppState) clip_clear() {
 	s.clip_op = ''
 }
 
+fn normalize_clip_path(p string) string {
+	return p.replace('\\', '/').trim_right('/').to_lower()
+}
+
+fn clip_paths_match(a []string, b []string) bool {
+	if a.len != b.len {
+		return false
+	}
+	mut b_set := map[string]int{}
+	for p in b {
+		k := normalize_clip_path(p)
+		b_set[k] = (b_set[k] or { 0 }) + 1
+	}
+	for p in a {
+		k := normalize_clip_path(p)
+		cnt := b_set[k] or { 0 }
+		if cnt <= 0 {
+			return false
+		}
+		b_set[k] = cnt - 1
+	}
+	return true
+}
+
 pub fn (mut s AppState) clip_paste_into(dir string) {
-	if s.clip_paths.len == 0 {
-		s.status = 'ATLAS clipboard is empty.'
+	mut src_paths := s.clip_paths.clone()
+	mut cut := s.clip_op == 'cut'
+	mut from_os := false
+	if !s.using_demo {
+		if os_clip := fs.get_clipboard_files() {
+			if os_clip.paths.len > 0 {
+				internal_pair := s.clip_paths.len > 0 && os_clip.cut == cut
+					&& clip_paths_match(s.clip_paths, os_clip.paths)
+				if !internal_pair {
+					src_paths = os_clip.paths.clone()
+					cut = os_clip.cut
+					from_os = true
+				}
+			}
+		}
+	}
+	if src_paths.len == 0 {
+		s.status = 'Clipboard is empty.'
 		return
 	}
 	if dir.len == 0 || dir.contains('::') {
 		s.status = 'Cannot paste into a virtual archive path.'
 		return
 	}
-	cut := s.clip_op == 'cut'
+	group := s.engine.new_group()
 	mut pasted := 0
 	mut skipped := 0
-	for src in s.clip_paths {
+	for src in src_paths {
 		name := src.all_after_last('/')
 		if name.len == 0 {
 			continue
@@ -490,9 +543,9 @@ pub fn (mut s AppState) clip_paste_into(dir string) {
 			continue
 		}
 		job := if cut {
-			s.engine.enqueue(.move, src, dst, .skip)
+			s.engine.enqueue_grouped(group, .move, src, dst, .skip)
 		} else {
-			s.engine.enqueue(.copy, src, dst, .rename_copy)
+			s.engine.enqueue_grouped(group, .copy, src, dst, .rename_copy)
 		}
 		if res := s.engine.run_job_by_id(job.id, mut s.provider) {
 			if res.status == .completed {
@@ -500,7 +553,7 @@ pub fn (mut s AppState) clip_paste_into(dir string) {
 			}
 		}
 	}
-	if cut && pasted > 0 {
+	if cut && pasted > 0 && !from_os {
 		s.clip_clear()
 	}
 	if pasted > 0 {
@@ -511,6 +564,7 @@ pub fn (mut s AppState) clip_paste_into(dir string) {
 	if pasted > 0 {
 		extra := if skipped > 0 { ' (${skipped} skipped)' } else { '' }
 		s.status = '${verb} ${pasted} item(s) -> ${dir}${extra}'
+		s.push_toast_undo('${verb} ${pasted} item(s)', 'green')
 	} else if skipped > 0 {
 		s.status = 'Cannot paste a folder into itself.'
 	} else {
@@ -532,8 +586,7 @@ pub fn (mut s AppState) duplicate_tab(idx int) {
 		right_path: src.right_path
 	}
 	s.active_tab_idx = s.tabs.len - 1
-	s.navigate(.left, src.left_path, false)
-	s.navigate(.right, src.right_path, false)
+	s.navigate_pair(src.left_path, src.right_path, false)
 	s.status = 'Duplicated tab "${src.title}".'
 }
 
@@ -545,8 +598,7 @@ pub fn (mut s AppState) close_other_tabs(idx int) {
 	keep := s.tabs[idx]
 	s.tabs = [keep]
 	s.active_tab_idx = 0
-	s.navigate(.left, keep.left_path, false)
-	s.navigate(.right, keep.right_path, false)
+	s.navigate_pair(keep.left_path, keep.right_path, false)
 	s.status = 'Closed other tabs.'
 }
 

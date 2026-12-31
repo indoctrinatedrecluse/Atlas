@@ -12,6 +12,9 @@ pub mut:
 	show_hidden      bool
 	use_trash        bool = true
 	compact_density  bool = true
+	folders_first    bool = true
+	sync_panes       bool
+	single_instance  bool = true
 	side_w           f64  = 204.0
 	insp_w           f64  = 288.0
 	dock_h           f64  = 174.0
@@ -22,6 +25,8 @@ pub mut:
 	last_mode        string = 'browser'
 	saved_tabs       []string // "left|right|title"
 	recent_dirs      []string
+	named_layouts    []string // "name|left|right|mode"
+	folder_views     []string // "path|grid|sort_field|sort_dir"
 }
 
 pub fn config_path() string {
@@ -53,6 +58,9 @@ pub fn load_config(path string) PersistedConfig {
 			'show_hidden' { cfg.show_hidden = val }
 			'use_trash' { cfg.use_trash = val }
 			'compact_density' { cfg.compact_density = val }
+			'folders_first' { cfg.folders_first = val }
+			'sync_panes' { cfg.sync_panes = val }
+			'single_instance' { cfg.single_instance = val }
 			'left_view_grid' { cfg.left_view_grid = val }
 			'right_view_grid' { cfg.right_view_grid = val }
 			'theme_accent' {
@@ -74,6 +82,18 @@ pub fn load_config(path string) PersistedConfig {
 				s := raw_val.trim('"').trim_space()
 				if s.len > 0 && s !in cfg.recent_dirs && cfg.recent_dirs.len < 15 {
 					cfg.recent_dirs << s
+				}
+			}
+			'layout' {
+				s := raw_val.trim('"').trim_space()
+				if s.count('|') >= 3 && cfg.named_layouts.len < 16 {
+					cfg.named_layouts << s
+				}
+			}
+			'fview' {
+				s := raw_val.trim('"').trim_space()
+				if s.count('|') >= 3 && cfg.folder_views.len < 100 {
+					cfg.folder_views << s
 				}
 			}
 			'side_w' {
@@ -98,6 +118,10 @@ pub fn load_config(path string) PersistedConfig {
 	return cfg
 }
 
+fn cfg_sanitize(v string) string {
+	return v.replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+}
+
 pub fn save_config(path string, cfg PersistedConfig) ! {
 	dir := domain.parent_path(path)
 	if !os.is_dir(dir) {
@@ -105,17 +129,23 @@ pub fn save_config(path string, cfg PersistedConfig) ! {
 	}
 	mut tab_lines := []string{}
 	for i, t in cfg.saved_tabs {
-		if i >= 8 {
-			break
-		}
-		tab_lines << 'tab = "${t}"'
+		if i >= 8 { break }
+		tab_lines << 'tab = "${cfg_sanitize(t)}"'
 	}
 	mut rec_lines := []string{}
 	for i, r in cfg.recent_dirs {
-		if i >= 15 {
-			break
-		}
-		rec_lines << 'recent = "${r}"'
+		if i >= 15 { break }
+		rec_lines << 'recent = "${cfg_sanitize(r)}"'
+	}
+	mut lay_lines := []string{}
+	for i, l in cfg.named_layouts {
+		if i >= 16 { break }
+		lay_lines << 'layout = "${cfg_sanitize(l)}"'
+	}
+	mut fv_lines := []string{}
+	for i, fv in cfg.folder_views {
+		if i >= 100 { break }
+		fv_lines << 'fview = "${cfg_sanitize(fv)}"'
 	}
 	content := '# ATLAS local preferences
 [ui]
@@ -124,7 +154,10 @@ reduced_effects = ${cfg.reduced_effects}
 show_bottom_dock = ${cfg.show_bottom_dock}
 show_hidden = ${cfg.show_hidden}
 compact_density = ${cfg.compact_density}
-theme_accent = "${cfg.theme_accent}"
+folders_first = ${cfg.folders_first}
+sync_panes = ${cfg.sync_panes}
+single_instance = ${cfg.single_instance}
+theme_accent = "${cfg_sanitize(cfg.theme_accent)}"
 
 [layout]
 side_w = ${cfg.side_w:.0f}
@@ -138,9 +171,11 @@ use_trash = ${cfg.use_trash}
 [session]
 left_view_grid = ${cfg.left_view_grid}
 right_view_grid = ${cfg.right_view_grid}
-last_mode = "${cfg.last_mode}"
+last_mode = "${cfg_sanitize(cfg.last_mode)}"
 ${tab_lines.join('\n')}
 ${rec_lines.join('\n')}
+${lay_lines.join('\n')}
+${fv_lines.join('\n')}
 '
 	tmp_path := '${path}.tmp'
 	os.write_file(tmp_path, content)!

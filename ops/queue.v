@@ -64,6 +64,8 @@ pub mut:
 	kind        JobKind
 	src_path    string
 	dst_path    string
+	undo_src    string
+	group       int
 	policy      ConflictPolicy = .skip
 	status      JobStatus      = .pending
 	progress    f64 // 0.0 .. 1.0
@@ -77,6 +79,7 @@ pub struct OperationEngine {
 pub mut:
 	mu          sync.Mutex
 	next_id     int = 1
+	next_group  int = 1
 	jobs        []OperationJob
 	audit       []string
 	activity    []ActivityItem
@@ -89,6 +92,7 @@ pub mut:
 pub fn new_engine() OperationEngine {
 	return OperationEngine{
 		next_id:    1
+		next_group: 1
 		jobs:       []OperationJob{}
 		audit:      []string{}
 		activity:   []ActivityItem{}
@@ -97,7 +101,27 @@ pub fn new_engine() OperationEngine {
 	}
 }
 
+pub fn (mut e OperationEngine) new_group() int {
+	e.mu.lock()
+	defer { e.mu.unlock() }
+	g := e.next_group
+	e.next_group++
+	return g
+}
+
 pub fn (mut e OperationEngine) enqueue(kind JobKind, src string, dst string, policy ConflictPolicy) OperationJob {
+	return e.enqueue_internal(0, kind, src, dst, policy, '')
+}
+
+pub fn (mut e OperationEngine) enqueue_grouped(group int, kind JobKind, src string, dst string, policy ConflictPolicy) OperationJob {
+	return e.enqueue_internal(group, kind, src, dst, policy, '')
+}
+
+pub fn (mut e OperationEngine) enqueue_rename_staged(group int, src string, dst string, undo_src string) OperationJob {
+	return e.enqueue_internal(group, .rename, src, dst, .skip, undo_src)
+}
+
+fn (mut e OperationEngine) enqueue_internal(group int, kind JobKind, src string, dst string, policy ConflictPolicy, undo_src string) OperationJob {
 	e.mu.lock()
 	defer { e.mu.unlock() }
 	job := OperationJob{
@@ -105,6 +129,8 @@ pub fn (mut e OperationEngine) enqueue(kind JobKind, src string, dst string, pol
 		kind:       kind
 		src_path:   src
 		dst_path:   dst
+		undo_src:   undo_src
+		group:      group
 		policy:     policy
 		status:     .pending
 		created_at: time.now().unix()
@@ -410,7 +436,13 @@ fn (mut e OperationEngine) commit_job(idx int, job OperationJob, log_line string
 	if job.status == .completed {
 		e.undo_stack << make_undo_record(job)
 		if e.undo_stack.len > 40 {
-			e.undo_stack = e.undo_stack[e.undo_stack.len - 40..].clone()
+			mut cut := e.undo_stack.len - 40
+			if job.group > 0 {
+				for cut > 0 && e.undo_stack[cut - 1].group == job.group {
+					cut--
+				}
+			}
+			e.undo_stack = e.undo_stack[cut..].clone()
 		}
 		e.redo_stack = []UndoRecord{}
 	}

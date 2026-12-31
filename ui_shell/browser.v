@@ -267,7 +267,7 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 			if multi_sel[e.path] { pane_sel_n++ }
 		}
 	}
-	sel_info := if e := pane.selected_entry() { text_trunc(e.name, 16) } else { '—' }
+	sel_info := if e := pane.selected_entry() { text_trunc(if e.display_name.len > 0 { e.display_name } else { e.name }, 16) } else { '—' }
 	mut foot_kids := [
 		ui.label('${prefix}_ft_count', '${pane.cached_dir_count}d · ${pane.cached_file_count}f · ${domain.format_bytes(pane.cached_total_bytes)}', ui.rect(8, 4, math.min(152.0, frame.width - 78.0), 16), ui.TextStyle{
 			color:       p.ink_muted
@@ -410,7 +410,7 @@ fn build_list_viewport(prefix string, pane app.PaneState, multi_sel map[string]b
 					align:       .center
 				}),
 				entry_icon('${prefix}_ri_${idx}', e, ui.rect(26, icon_y, 14, 14), if checked { p.cyan } else if selected { p.yellow } else { p.entry_color(e) }),
-				ui.label('${prefix}_rn_${idx}', text_trunc(e.name, 30), ui.rect(44, 2, math.max(50.0, name_w - 22), row_h - 5), ui.TextStyle{
+				ui.label('${prefix}_rn_${idx}', text_trunc(if e.display_name.len > 0 { e.display_name } else { e.name }, 30), ui.rect(44, 2, math.max(50.0, name_w - 22), row_h - 5), ui.TextStyle{
 					color: if checked { p.cyan } else if selected { p.yellow } else { p.ink }
 					size:  11
 					bold:  checked || selected || e.kind == .dir
@@ -489,7 +489,7 @@ fn build_grid_viewport(prefix string, pane app.PaneState, multi_sel map[string]b
 			mut visual := ui.Element{}
 			if e.kind == .dir {
 				visual = glow_folder_card('${prefix}_fg_${i}', ui.rect((card_w - 60) / 2.0, 5, 60, 48), accent, p.badge_bg(e), selected, p.effects)
-			} else if !using_demo && e.extension in ['png', 'jpg', 'jpeg', 'bmp', 'gif'] {
+			} else if !using_demo && e.extension in ['png', 'jpg', 'jpeg', 'bmp', 'gif'] && e.size <= 12 * 1024 * 1024 {
 				visual = ui.view('${prefix}_th_${i}', ui.rect(7, 6, card_w - 14, 46), box_bordered(p.bg_root, accent, 3, 1), [
 					ui.image('${prefix}_img_${i}', e.path, ui.rect(2, 2, card_w - 18, 42)),
 				])
@@ -525,7 +525,7 @@ fn build_grid_viewport(prefix string, pane app.PaneState, multi_sel map[string]b
 					bold:        true
 					align:       .center
 				}),
-				ui.label('${prefix}_rn_${i}', text_trunc(e.name, 16), ui.rect(3, 56, card_w - 6, 17), ui.TextStyle{
+				ui.label('${prefix}_rn_${i}', text_trunc(if e.display_name.len > 0 { e.display_name } else { e.name }, 16), ui.rect(3, 56, card_w - 6, 17), ui.TextStyle{
 					color: if checked { p.cyan } else if selected { p.yellow } else { p.ink }
 					size:  9
 					bold:  checked || selected || e.kind == .dir
