@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Session restore:** ATLAS remembers open workspace tabs, the active mode, per-pane grid/list view modes, and recently visited folders across launches (`Ctrl+P` opens recent folders). Session state now saves on navigation/tab/mode changes and on exit.
+- **Theme accent presets:** switch the UI accent between `YELLOW`, `CYAN`, `RED`, and `GREEN` from the command palette (`Ctrl+K`); applies to highlights, focus borders, and active-row styling.
+- **History Forward navigation:** new `>` buttons in both pane headers step forward through previously visited folders.
+- **Quick keys:** `Ctrl+F` focuses the active pane's filter field (or the Search input in `SEARCH` mode); `Ctrl+P` opens the recent-folders dialog.
+- **Rich previews:** rendered Markdown preview, hex + ASCII dump for binary files, and a unified git-diff preview when single-clicking a working-tree file in the Git Matrix.
+- **Clipboard hash verification:** after computing a file's SHA-256, ATLAS compares it against any 64-hex-character SHA-256 digest on the clipboard and shows a `CLIPBOARD SHA-256 MATCH / MISMATCH` badge.
+- **Conflict resolution modal:** copying/moving onto an existing file (`F5`/`F6` single or batch) now prompts with `SKIP`, `KEEP BOTH`, `OVERWRITE`, and `APPLY ALL`.
+- **Toast notifications:** transient toasts for theme switches, queued transfers, and conflict resolutions.
+- **Breadcrumb path editing:** clicking a pane's path bar opens the Go To Path dialog for that pane.
+
+### Changed
+- Scoped recursive search from Spatial `Tab` escalation now runs off the UI thread (results arrive via the tick loop) so large folder trees never freeze the window.
+- Everything-backed searches now honor the active `SCOPE` pill, and navigating to another folder clears the scope.
+
+### Fixed
+- Restoring a saved session on `GRAPH` or `COMPARE` mode now initializes the graph context / comparison matrix at launch instead of showing an empty view.
+- Startup folders are kept in the Recent list instead of being overwritten by persisted history on launch.
+- Single-item `F5`/`F6` transfers now use the same conflict prompt as batch transfers, and resolving a conflict targets the original destination folder even if the other pane changed.
+- Config saves are now atomic (`MoveFileExW` replace), and WinINet requests fail cleanly when the HTTP status query fails.
+
 ## [1.0.5] - 2026-12-31
 
 ### Added

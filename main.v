@@ -79,6 +79,7 @@ fn schedule_tick() {
 		}
 		if atlas_app.update_ready_quit {
 			atlas_app.update_ready_quit = false
+			atlas_app.persist_config()
 			ui.after(0.45, fn () {
 				exit(0)
 			})
@@ -125,4 +126,5 @@ fn main() {
 	})
 	schedule_tick()
 	ui.run_window(window_title, 1400, 860, build, on_event)
+	atlas_app.persist_config()
 }

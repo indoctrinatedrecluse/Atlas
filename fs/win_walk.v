@@ -171,3 +171,25 @@ pub fn walk_dir_limited(dir string, max_items int) !([]FastDirItem, bool) {
 		return out, has_more
 	}
 }
+
+type FnMoveFileExW = fn (existing &u16, new_name &u16, flags u32) int
+
+// replace_file_atomic renames tmp_path over dest_path in one Win32 call
+// (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), so a crash can never
+// leave a missing destination between delete and rename.
+pub fn replace_file_atomic(tmp_path string, dest_path string) bool {
+	$if windows {
+		k32 := C.LoadLibraryA(c'kernel32.dll')
+		if k32 == unsafe { nil } {
+			return false
+		}
+		p := C.GetProcAddress(k32, c'MoveFileExW')
+		if p == unsafe { nil } {
+			return false
+		}
+		move_ex := unsafe { FnMoveFileExW(p) }
+		return move_ex(tmp_path.to_wide(), dest_path.to_wide(), u32(0x1 | 0x8)) != 0
+	}
+	os.mv(tmp_path, dest_path) or { return false }
+	return true
+}

@@ -2,6 +2,7 @@ module app
 
 import os
 import domain
+import fs
 
 pub struct PersistedConfig {
 pub mut:
@@ -143,9 +144,8 @@ ${rec_lines.join('\n')}
 '
 	tmp_path := '${path}.tmp'
 	os.write_file(tmp_path, content)!
-	os.rm(path) or {}
-	os.mv(tmp_path, path) or {
+	if !fs.replace_file_atomic(tmp_path, path) {
 		os.rm(tmp_path) or {}
-		return err
+		return error('failed to write ${path}')
 	}
 }

@@ -761,7 +761,50 @@ fn (s &AppState) run_scoped_recursive_search(root string, query string, exts []s
 	return hits
 }
 
+fn scoped_recursive_search_local(root string, query string, exts []string, min_sz i64) []domain.Entry {
+	q := query.trim_space().to_lower()
+	local := fs.new_local_fs()
+	mut hits := []domain.Entry{}
+	mut visited := map[string]bool{}
+	mut queue := [root]
+	mut head := 0
+	mut scanned := 0
+	for head < queue.len && scanned < 600 && hits.len < 200 {
+		dir := queue[head]
+		head++
+		if visited[dir] {
+			continue
+		}
+		visited[dir] = true
+		scanned++
+		entries := local.list(dir) or { continue }
+		for e in entries {
+			if e.name in ['node_modules', '.git', 'target', '.dart_tool', '\$RECYCLE.BIN', '\$Recycle.Bin', 'System Volume Information'] {
+				continue
+			}
+			if e.kind == .dir && queue.len - head < 512 {
+				queue << e.path
+			}
+			if q.len > 0 && !e.name.to_lower().contains(q) && !e.extension.to_lower().contains(q) {
+				continue
+			}
+			if exts.len > 0 && e.extension !in exts {
+				continue
+			}
+			if min_sz > 0 && e.size < min_sz {
+				continue
+			}
+			hits << e
+			if hits.len >= 200 {
+				break
+			}
+		}
+	}
+	return hits
+}
+
 pub fn (mut s AppState) run_search_with_facets(query string) {
+	s.invalidate_scoped_search()
 	s.search_sel = -1
 	s.search_query = query
 	mut exts := []string{}
@@ -776,11 +819,35 @@ pub fn (mut s AppState) run_search_with_facets(query string) {
 		else {}
 	}
 	if s.search_scope_root.len > 0 {
-		hits := s.run_scoped_recursive_search(s.search_scope_root, query, exts, min_sz)
-		s.search_results = hits
+		root := s.search_scope_root
+		scope_name := root.all_after_last('/')
+		scope_label := if scope_name.len > 0 { scope_name } else { root }
+		if s.using_demo {
+			hits := s.run_scoped_recursive_search(root, query, exts, min_sz)
+			s.search_results = hits
+			s.search_page = 0
+			s.status = 'Recursive search in ${scope_label}: ${hits.len} match(es).'
+			return
+		}
+		s.search_results = []domain.Entry{}
 		s.search_page = 0
-		scope_name := s.search_scope_root.all_after_last('/')
-		s.status = 'Recursive search in ${if scope_name.len > 0 { scope_name } else { s.search_scope_root }}: ${hits.len} match(es).'
+		s.scan_mu.lock()
+		s.search_req_id++
+		req := s.search_req_id
+		s.search_loading = true
+		s.scan_mu.unlock()
+		s.status = 'Searching ${scope_label} recursively...'
+		spawn fn (mut st AppState, my_req int, target string, q string, e_list []string, min_bytes i64) {
+			hits := scoped_recursive_search_local(target, q, e_list, min_bytes)
+			st.scan_mu.lock()
+			if my_req == st.search_req_id {
+				st.search_pending_hits = hits
+				st.search_pending_req = my_req
+				st.search_pending_ready = true
+				st.search_loading = false
+			}
+			st.scan_mu.unlock()
+		}(mut s, req, root, query, exts, min_sz)
 		return
 	}
 	if s.idx_ready && s.indexed_count > 0 {

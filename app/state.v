@@ -159,6 +159,11 @@ pub mut:
 	search_results   []domain.Entry
 	search_page      int
 	search_scope_root string
+	search_loading   bool
+	search_req_id    int
+	search_pending_ready bool
+	search_pending_req   int
+	search_pending_hits  []domain.Entry
 	saved_searches   []string
 	dup_summary      string
 	dup_groups       []ops.DuplicateGroup
@@ -276,6 +281,7 @@ pub mut:
 	insp_w           f64 = 288.0
 	dock_h           f64 = 174.0
 	pane_split       f64 = 0.50
+	config_dirty     bool
 	drag_split       string // '' | 'side' | 'insp' | 'pane' | 'dock'
 }
 
@@ -491,6 +497,7 @@ pub fn (mut s AppState) new_tab() {
 		right_path: s.right.path
 	}
 	s.active_tab_idx = s.tabs.len - 1
+	s.config_dirty = true
 	s.status = 'Opened new workspace tab (${s.tabs.len} open).'
 }
 
@@ -514,6 +521,7 @@ pub fn (mut s AppState) set_mode(mode domain.AppMode) {
 		s.spatial_filter = ''
 	}
 	s.mode = mode
+	s.config_dirty = true
 	if mode == .graph {
 		s.refresh_graph_context()
 	}
@@ -558,6 +566,7 @@ pub fn (mut s AppState) toggle_view_mode(side domain.PaneSide) {
 	mut pane := if side == .left { &s.left } else { &s.right }
 	pane.view_mode = if pane.view_mode == .list { .grid } else { .list }
 	pane.scroll_offset = 0
+	s.config_dirty = true
 	s.status = 'View mode: ${if pane.view_mode == .grid { 'GRID' } else { 'LIST' }}'
 }
 
@@ -777,6 +786,8 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	s.apply_filter(side)
 	s.sync_active_tab()
 	s.record_recent_dir(pane.path)
+	s.search_scope_root = ''
+	s.config_dirty = true
 	if has_more {
 		stream_target := pane.path
 		spawn fn (mut st AppState, target_side domain.PaneSide, target_path string) {
@@ -1218,6 +1229,7 @@ pub fn (mut s AppState) select_row(side domain.PaneSide, idx int) {
 	pane.selected_idx = idx
 	pane.selected_path = pane.filtered[idx].path
 	s.preview_hash = ''
+	s.hash_match_status = ''
 	// Graph edges are cached per folder and only scanned while Graph mode is visible.
 	if s.mode == .graph && s.graph_cache_path != pane.path {
 		s.refresh_graph_edges()
@@ -1382,6 +1394,7 @@ pub fn (mut s AppState) record_recent_dir(path string) {
 		}
 	}
 	s.recent_dirs = next
+	s.config_dirty = true
 }
 
 pub fn (mut s AppState) open_recent_dirs_modal() {
@@ -1397,15 +1410,6 @@ pub fn (mut s AppState) set_theme_accent(preset string) {
 	s.persist_config()
 	s.push_toast('Theme accent: ${preset.to_upper()}', preset)
 	s.status = 'Theme accent switched to ${preset.to_upper()}.'
-}
-
-pub fn (mut s AppState) cycle_theme_accent() {
-	order := ['yellow', 'cyan', 'red', 'green']
-	mut idx := order.index(s.theme_accent)
-	if idx < 0 {
-		idx = 0
-	}
-	s.set_theme_accent(order[(idx + 1) % order.len])
 }
 
 pub fn (mut s AppState) load_git_diff_preview(rel_path string) {
@@ -1485,6 +1489,7 @@ pub fn (mut s AppState) move_selection(delta int, visible_rows int, cols int) {
 		}
 	}
 	s.preview_hash = ''
+	s.hash_match_status = ''
 	if s.mode == .graph && s.graph_cache_path != pane.path {
 		s.refresh_graph_edges()
 	}
@@ -1662,27 +1667,19 @@ pub fn (mut s AppState) confirm_modal(input string) {
 }
 
 pub fn (mut s AppState) enqueue_copy_to_other() {
-	src_pane := s.active_pane_ref()
-	dst_pane := s.other_pane_ref()
-	entry := src_pane.selected_entry() or {
+	entry := s.active_pane_ref().selected_entry() or {
 		s.status = 'Nothing selected to copy.'
 		return
 	}
-	dst := domain.normalize_join(dst_pane.path, entry.name)
-	job := s.engine.enqueue(.copy, entry.path, dst, .rename_copy)
-	s.status = 'Queued COPY #${job.id}: ${entry.name} -> ${dst_pane.path}'
+	s.enqueue_transfer_checked('copy', [entry.path])
 }
 
 pub fn (mut s AppState) enqueue_move_to_other() {
-	src_pane := s.active_pane_ref()
-	dst_pane := s.other_pane_ref()
-	entry := src_pane.selected_entry() or {
+	entry := s.active_pane_ref().selected_entry() or {
 		s.status = 'Nothing selected to move.'
 		return
 	}
-	dst := domain.normalize_join(dst_pane.path, entry.name)
-	job := s.engine.enqueue(.move, entry.path, dst, .skip)
-	s.status = 'Queued MOVE #${job.id}: ${entry.name} -> ${dst_pane.path}'
+	s.enqueue_transfer_checked('move', [entry.path])
 }
 
 pub fn (mut s AppState) enqueue_delete_selected() {
@@ -1869,6 +1866,27 @@ pub fn (mut s AppState) tick() bool {
 			changed = true
 		}
 	}
+	s.scan_mu.lock()
+	got_scoped_search := s.search_pending_ready && s.search_pending_req == s.search_req_id
+	mut scoped_hits := []domain.Entry{}
+	if got_scoped_search {
+		scoped_hits = s.search_pending_hits.clone()
+		s.search_pending_ready = false
+		s.search_pending_hits = []domain.Entry{}
+		s.search_loading = false
+	}
+	s.scan_mu.unlock()
+	if got_scoped_search {
+		s.search_results = scoped_hits
+		s.search_page = 0
+		if s.search_scope_root.len > 0 {
+			scope_name := s.search_scope_root.all_after_last('/')
+			s.status = 'Recursive search in ${if scope_name.len > 0 { scope_name } else { s.search_scope_root }}: ${scoped_hits.len} match(es).'
+		} else {
+			s.status = 'Recursive search: ${scoped_hits.len} match(es).'
+		}
+		changed = true
+	}
 	if s.engine.consume_dirty_ui() {
 		s.reload_both()
 		if !s.engine.is_busy() {
@@ -1891,6 +1909,10 @@ pub fn (mut s AppState) tick() bool {
 			s.status = 'Detected external change in ${s.right.path}'
 			changed = true
 		}
+	}
+	if s.config_dirty && !s.using_demo {
+		s.persist_config()
+		s.config_dirty = false
 	}
 	return changed
 }
@@ -1929,12 +1951,17 @@ pub fn (mut s AppState) apply_persisted_config() {
 	s.theme_accent = if cfg.theme_accent.len > 0 { cfg.theme_accent } else { 'yellow' }
 	s.left.view_mode = if cfg.left_view_grid { .grid } else { .list }
 	s.right.view_mode = if cfg.right_view_grid { .grid } else { .list }
-	s.recent_dirs = cfg.recent_dirs.clone()
+	for r in cfg.recent_dirs {
+		if r.len > 0 && r !in s.recent_dirs && s.recent_dirs.len < 15 {
+			s.recent_dirs << r
+		}
+	}
 	if cfg.saved_tabs.len > 0 {
 		mut restored := []WorkspaceTab{}
 		for row in cfg.saved_tabs {
 			parts := row.split('|')
-			if parts.len >= 2 && os.is_dir(parts[0]) && os.is_dir(parts[1]) {
+			if parts.len >= 2 && (os.is_dir(parts[0]) || parts[0].contains('::'))
+				&& (os.is_dir(parts[1]) || parts[1].contains('::')) {
 				title := if parts.len >= 3 && parts[2].len > 0 { parts[2] } else { parts[0].all_after_last('/') }
 				restored << WorkspaceTab{
 					title:      if title.len > 0 { title } else { 'Root' }
@@ -1948,20 +1975,22 @@ pub fn (mut s AppState) apply_persisted_config() {
 			s.active_tab_idx = 0
 			s.navigate(.left, restored[0].left_path, true)
 			s.navigate(.right, restored[0].right_path, true)
+			s.tabs[0].title = restored[0].title
 		}
 	}
 	match cfg.last_mode {
-		'spatial' { s.mode = .spatial }
-		'graph' { s.mode = .graph }
-		'search' { s.mode = .search }
-		'operations' { s.mode = .operations }
-		'plugins' { s.mode = .plugins }
-		'compare' { s.mode = .compare }
+		'spatial' { s.set_mode(.spatial) }
+		'graph' { s.set_mode(.graph) }
+		'search' { s.set_mode(.search) }
+		'operations' { s.set_mode(.operations) }
+		'plugins' { s.set_mode(.plugins) }
+		'compare' { s.set_mode(.compare) }
 		else {}
 	}
 	if mut s.provider is fs.LocalFS {
 		s.provider.use_trash = cfg.use_trash
 	}
+	s.config_dirty = false
 }
 
 pub fn (s &AppState) persist_config() {
@@ -2411,7 +2440,7 @@ pub fn (mut s AppState) resolve_conflict_choice(choice string) {
 		else { ops.ConflictPolicy.skip }
 	}
 	op_kind := if s.conflict_kind == 'move' { ops.JobKind.move } else { ops.JobKind.copy }
-	dst_dir := s.other_pane_ref().path
+	dst_dir := if s.conflict_dst.len > 0 { domain.parent_path(s.conflict_dst) } else { s.other_pane_ref().path }
 	if choice != 'skip' && s.conflict_src.len > 0 {
 		s.engine.enqueue(op_kind, s.conflict_src, s.conflict_dst, policy)
 	}
@@ -2464,7 +2493,16 @@ pub fn (mut s AppState) compute_selected_hash() {
 	s.status = 'SHA-256 verified for ${entry.name}'
 }
 
+fn (mut s AppState) invalidate_scoped_search() {
+	s.scan_mu.lock()
+	s.search_req_id++
+	s.search_loading = false
+	s.search_pending_ready = false
+	s.scan_mu.unlock()
+}
+
 pub fn (mut s AppState) run_everything_search(query string) {
+	s.invalidate_scoped_search()
 	s.search_query = query
 	s.search_page = 0
 	if !s.everything.available {
@@ -2472,17 +2510,28 @@ pub fn (mut s AppState) run_everything_search(query string) {
 		return
 	}
 	sw := time.new_stopwatch()
-	hits := fs.search_everything(s.everything, query, 80) or {
+	raw_hits := fs.search_everything(s.everything, query, 80) or {
 		s.status = 'Everything: ${err.msg()}'
 		return
+	}
+	mut hits := []domain.Entry{}
+	mut scope_suffix := ''
+	if s.search_scope_root.len > 0 {
+		root_low := s.search_scope_root.trim_right('/').replace('\\', '/').to_lower()
+		prefix := root_low + '/'
+		hits = raw_hits.filter(it.path.replace('\\', '/').to_lower().starts_with(prefix))
+		scope_suffix = ' (scope: ${s.search_scope_root})'
+	} else {
+		hits = raw_hits.clone()
 	}
 	ms := sw.elapsed().milliseconds()
 	s.search_results = hits
 	s.search_page = 0
-	s.status = 'Everything search "${query}": ${hits.len} match(es) in ${ms} ms.'
+	s.status = 'Everything search "${query}": ${hits.len} match(es) in ${ms} ms.${scope_suffix}'
 }
 
 pub fn (mut s AppState) run_search(query string) {
+	s.invalidate_scoped_search()
 	s.search_sel = -1
 	s.search_query = query
 	s.search_page = 0

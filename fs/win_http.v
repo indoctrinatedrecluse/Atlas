@@ -153,12 +153,15 @@ fn open_wininet_url(api WinInetApi, url string, timeout_ms u32) !(voidptr, voidp
 	mut status := u32(0)
 	mut slen := u32(4)
 	mut sidx := u32(0)
-	if api.query_info(hurl, http_query_status_num, voidptr(&status), &slen, &sidx) != 0 {
-		if status >= 400 {
-			api.close(hurl)
-			api.close(hnet)
-			return error('HTTP ${status} fetching ${url}')
-		}
+	if api.query_info(hurl, http_query_status_num, voidptr(&status), &slen, &sidx) == 0 {
+		api.close(hurl)
+		api.close(hnet)
+		return error('HTTP status query failed fetching ${url}')
+	}
+	if status >= 400 {
+		api.close(hurl)
+		api.close(hnet)
+		return error('HTTP ${status} fetching ${url}')
 	}
 	return hnet, hurl
 }
@@ -217,9 +220,8 @@ pub fn win_http_download_file(url string, dest_path string, timeout_ms u32) ! {
 		}
 	}
 	f.close()
-	os.rm(dest_path) or {}
-	os.mv(tmp_path, dest_path) or {
+	if !replace_file_atomic(tmp_path, dest_path) {
 		os.rm(tmp_path) or {}
-		return err
+		return error('failed to move downloaded file into place')
 	}
 }
