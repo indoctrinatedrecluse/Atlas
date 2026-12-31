@@ -4,7 +4,7 @@ import json2
 import os
 import fs
 
-pub const app_version = '1.0.3'
+pub const app_version = '1.0.4'
 
 pub struct UpdateManifest {
 pub:
@@ -88,25 +88,10 @@ pub fn detect_install_dir() (bool, string) {
 }
 
 fn query_reg_value(key string, value_name string) ?string {
-	reg_bin := os.find_abs_path_of_executable('reg') or { return none }
-	mut p := os.new_process(reg_bin)
-	p.create_no_window = true
-	p.set_args(['query', key, '/v', value_name])
-	p.set_redirect_stdio()
-	p.run()
-	out := p.stdout_slurp()
-	p.wait()
-	p.close()
-	if p.code != 0 {
-		return none
-	}
-	for line in out.split_into_lines() {
-		if line.contains(value_name) && line.contains('REG_SZ') {
-			val := line.all_after('REG_SZ').trim_space()
-			if val.len > 0 {
-				return val
-			}
-		}
+	$if windows {
+		hive := key.all_before('\\')
+		subkey := key.all_after('\\')
+		return fs.win_reg_query_sz(hive, subkey, value_name)
 	}
 	return none
 }
@@ -124,31 +109,53 @@ pub fn check_for_update(repo_slug string) UpdateCheckResult {
 			message:        'Set ATLAS_REPO env var (default: indoctrinatedrecluse/Atlas) to check GitHub releases.'
 		}
 	}
-	curl_bin := os.find_abs_path_of_executable('curl') or {
-		return UpdateCheckResult{
-			available:      false
-			current_ver:    app_version
-			installed_mode: installed
-			install_dir:    install_dir
-			message:        'curl not found on PATH.'
+	url := 'https://github.com/${slug}/releases/latest/download/version.json'
+	mut body := ''
+	$if windows {
+		body = fs.win_http_get_string(url, 256 * 1024, 10000) or {
+			return UpdateCheckResult{
+				available:      false
+				current_ver:    app_version
+				installed_mode: installed
+				install_dir:    install_dir
+				message:        'Unable to reach release manifest (${err.msg()}).'
+			}
+		}
+	} $else {
+		curl_bin := os.find_abs_path_of_executable('curl') or {
+			return UpdateCheckResult{
+				available:      false
+				current_ver:    app_version
+				installed_mode: installed
+				install_dir:    install_dir
+				message:        'curl not found on PATH.'
+			}
+		}
+		mut p := os.new_process(curl_bin)
+		p.create_no_window = true
+		p.set_args(['-fsSL', '--max-time', '10', url])
+		p.set_redirect_stdio()
+		p.run()
+		body = p.stdout_slurp()
+		p.wait()
+		p.close()
+		if p.code != 0 || body.trim_space().len == 0 {
+			return UpdateCheckResult{
+				available:      false
+				current_ver:    app_version
+				installed_mode: installed
+				install_dir:    install_dir
+				message:        'Unable to reach release manifest (no published release yet or offline).'
+			}
 		}
 	}
-	url := 'https://github.com/${slug}/releases/latest/download/version.json'
-	mut p := os.new_process(curl_bin)
-	p.create_no_window = true
-	p.set_args(['-fsSL', '--max-time', '10', url])
-	p.set_redirect_stdio()
-	p.run()
-	body := p.stdout_slurp()
-	p.wait()
-	p.close()
-	if p.code != 0 || body.trim_space().len == 0 {
+	if body.trim_space().len == 0 {
 		return UpdateCheckResult{
 			available:      false
 			current_ver:    app_version
 			installed_mode: installed
 			install_dir:    install_dir
-			message:        'Unable to reach release manifest (no published release yet or offline).'
+			message:        'Empty release manifest received.'
 		}
 	}
 	mut manifest := parse_update_manifest(body) or {
@@ -162,7 +169,7 @@ pub fn check_for_update(repo_slug string) UpdateCheckResult {
 	}
 	// If version.json only holds the old 1-line stub, fetch full Markdown notes from GitHub Releases API.
 	if manifest.release_notes.trim_space().len == 0 || !manifest.release_notes.contains('\n') {
-		if api_notes := fetch_release_notes_fallback(curl_bin, slug, manifest.tag) {
+		if api_notes := fetch_release_notes_fallback(slug, manifest.tag) {
 			manifest = UpdateManifest{
 				...manifest
 				release_notes: api_notes
@@ -196,21 +203,25 @@ pub fn download_and_verify_update(res UpdateCheckResult) !string {
 	if url.len == 0 || want_sha.len == 0 {
 		return error('release manifest missing URL or SHA-256')
 	}
-	curl_bin := os.find_abs_path_of_executable('curl') or {
-		return error('curl not found on PATH')
-	}
 	ext := if res.installed_mode { 'setup.exe' } else { 'portable.zip' }
 	dest := os.join_path(os.temp_dir(), 'ATLAS-${res.manifest.version}-windows-x64-${ext}')
-	mut p := os.new_process(curl_bin)
-	p.create_no_window = true
-	p.set_args(['-fsSL', '-o', dest, url])
-	p.set_redirect_stdio()
-	p.run()
-	err_txt := p.stderr_slurp()
-	p.wait()
-	p.close()
-	if p.code != 0 {
-		return error('download failed: ${err_txt.trim_space()}')
+	$if windows {
+		fs.win_http_download_file(url, dest, 60000)!
+	} $else {
+		curl_bin := os.find_abs_path_of_executable('curl') or {
+			return error('curl not found on PATH')
+		}
+		mut p := os.new_process(curl_bin)
+		p.create_no_window = true
+		p.set_args(['-fsSL', '-o', dest, url])
+		p.set_redirect_stdio()
+		p.run()
+		err_txt := p.stderr_slurp()
+		p.wait()
+		p.close()
+		if p.code != 0 {
+			return error('download failed: ${err_txt.trim_space()}')
+		}
 	}
 	ok := verify_file_sha256(dest, want_sha)!
 	if !ok {
@@ -224,20 +235,29 @@ struct GhReleaseBody {
 	body string
 }
 
-fn fetch_release_notes_fallback(curl_bin string, slug string, tag string) ?string {
+fn fetch_release_notes_fallback(slug string, tag string) ?string {
 	if slug.len == 0 || tag.len == 0 {
 		return none
 	}
 	url := 'https://api.github.com/repos/${slug}/releases/tags/${tag}'
-	mut p := os.new_process(curl_bin)
-	p.create_no_window = true
-	p.set_args(['-fsSL', '--max-time', '6', '-H', 'Accept: application/vnd.github+json', url])
-	p.set_redirect_stdio()
-	p.run()
-	body := p.stdout_slurp()
-	p.wait()
-	p.close()
-	if p.code != 0 || body.trim_space().len == 0 {
+	mut body := ''
+	$if windows {
+		body = fs.win_http_get_string(url, 512 * 1024, 6000) or { return none }
+	} $else {
+		curl_bin := os.find_abs_path_of_executable('curl') or { return none }
+		mut p := os.new_process(curl_bin)
+		p.create_no_window = true
+		p.set_args(['-fsSL', '--max-time', '6', '-H', 'Accept: application/vnd.github+json', url])
+		p.set_redirect_stdio()
+		p.run()
+		body = p.stdout_slurp()
+		p.wait()
+		p.close()
+		if p.code != 0 {
+			return none
+		}
+	}
+	if body.trim_space().len == 0 {
 		return none
 	}
 	parsed := json2.decode[GhReleaseBody](body.trim_left('\ufeff')) or { return none }

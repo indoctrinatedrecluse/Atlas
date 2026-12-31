@@ -14,7 +14,7 @@ __global icon_applied = false
 __global chrome_applied = false
 
 fn build() ui.Element {
-	return ui_shell.build_shell(mut atlas_app)
+	return ui_shell.build_shell(atlas_app)
 }
 
 fn on_event(id string) {

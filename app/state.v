@@ -173,6 +173,7 @@ pub mut:
 	git_pending_files []domain.GitCommitFile
 	git_pending_sel_commit string
 	git_stats_inflight string
+	git_stats_attempted map[string]bool
 	git_stats_pending_ready bool
 	git_stats_pending_req int
 	git_stats_pending map[string]fs.GitStat
@@ -892,12 +893,14 @@ pub fn (mut s AppState) reset_git_context() {
 	s.git_selected_status = -1
 	s.scan_mu.lock()
 	s.git_stats_inflight = ''
+	s.git_stats_attempted = map[string]bool{}
 	s.git_stats_pending_ready = false
 	s.git_stats_pending = map[string]fs.GitStat{}
 	s.scan_mu.unlock()
 }
 
-// request_git_stats lazily fetches shortstat counts for the visible commit slice.
+// request_git_stats lazily fetches shortstat counts by commit hash for the visible slice.
+// Marks attempted slices so failed/partial git responses never trigger a retry loop.
 pub fn (mut s AppState) request_git_stats(start int, count int) {
 	if s.using_demo || !s.git_snapshot.available || s.git_snapshot.repo_root.len == 0 || count <= 0 {
 		return
@@ -911,41 +914,43 @@ pub fn (mut s AppState) request_git_stats(start int, count int) {
 		return
 	}
 	hi := math.min(commits.len, lo + count)
-	mut missing := false
+	mut hashes := []string{cap: hi - lo}
 	for i in lo .. hi {
-		if !commits[i].stats_loaded {
-			missing = true
-			break
+		if !commits[i].stats_loaded && commits[i].hash.len > 0 {
+			hashes << commits[i].hash
 		}
 	}
-	if !missing {
+	if hashes.len == 0 {
 		return
 	}
 	root := s.git_snapshot.repo_root
 	key := '${root}|${lo}|${hi}'
 	s.scan_mu.lock()
-	if s.git_stats_inflight == key {
+	if s.git_stats_inflight == key || s.git_stats_attempted[key] {
 		s.scan_mu.unlock()
 		return
 	}
 	s.git_stats_inflight = key
 	req := s.git_req_id
 	s.scan_mu.unlock()
-	spawn fn (mut st AppState, my_req int, my_key string, my_root string, my_skip int, my_count int) {
-		stats := fs.load_git_commit_stats(my_root, my_skip, my_count)
+	spawn fn (mut st AppState, my_req int, my_key string, my_root string, my_hashes []string) {
+		stats := fs.load_git_commit_stats_for_hashes(my_root, my_hashes)
 		st.scan_mu.lock()
 		if my_req == st.git_req_id {
+			st.git_stats_attempted[my_key] = true
 			for k, v in stats {
 				st.git_stats_pending[k] = v
 			}
 			st.git_stats_pending_req = my_req
-			st.git_stats_pending_ready = st.git_stats_pending.len > 0
+			if st.git_stats_pending.len > 0 {
+				st.git_stats_pending_ready = true
+			}
 		}
 		if st.git_stats_inflight == my_key {
 			st.git_stats_inflight = ''
 		}
 		st.scan_mu.unlock()
-	}(mut s, req, key, root, lo, hi - lo)
+	}(mut s, req, key, root, hashes)
 }
 
 pub fn (mut s AppState) refresh_graph_context() {
@@ -1722,6 +1727,7 @@ pub fn (mut s AppState) tick() bool {
 		s.git_pending_files = []domain.GitCommitFile{}
 		s.git_loading = false
 		s.git_stats_inflight = ''
+		s.git_stats_attempted = map[string]bool{}
 	}
 	got_git_stats := s.git_stats_pending_ready && s.git_stats_pending_req == s.git_req_id
 	mut git_stats_batch := map[string]fs.GitStat{}
@@ -1743,6 +1749,9 @@ pub fn (mut s AppState) tick() bool {
 				'Git Matrix — ${s.git_snapshot.repo_name} · ${s.git_snapshot.commits.len} commit(s).'
 			} else {
 				'Git Matrix — no repository here.'
+			}
+			if s.git_snapshot.available {
+				s.request_git_stats(0, 16)
 			}
 		}
 		changed = true

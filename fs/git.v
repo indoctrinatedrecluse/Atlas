@@ -620,6 +620,30 @@ pub fn scan_git_view(pane_path string, picked string) domain.GitSnapshot {
 	return snap
 }
 
+// load_git_commit_stats_for_hashes fetches shortstat counts directly by commit hash
+// so concurrent commits or rebases can never shift --skip offsets.
+pub fn load_git_commit_stats_for_hashes(root string, hashes []string) map[string]GitStat {
+	mut out := map[string]GitStat{}
+	git_bin := probe_git()
+	if git_bin.len == 0 || root.len == 0 || hashes.len == 0 {
+		return out
+	}
+	mut args := ['show', '--no-patch', '--shortstat', '--pretty=format:%H%x1e']
+	for h in hashes {
+		if h.len >= 7 {
+			args << h
+		}
+	}
+	if args.len <= 4 {
+		return out
+	}
+	code, raw, _ := git_run(git_bin, root, args)
+	if code != 0 || raw.len == 0 {
+		return out
+	}
+	return parse_git_stats_output(raw)
+}
+
 // load_git_commit_stats returns shortstat counts for commits [skip, skip+count) in the
 // same timeline order as scan_git_view, so pages can be filled lazily.
 pub fn load_git_commit_stats(root string, skip int, count int) map[string]GitStat {
@@ -636,6 +660,11 @@ pub fn load_git_commit_stats(root string, skip int, count int) map[string]GitSta
 	if code != 0 || raw.len == 0 {
 		return out
 	}
+	return parse_git_stats_output(raw)
+}
+
+fn parse_git_stats_output(raw string) map[string]GitStat {
+	mut out := map[string]GitStat{}
 	mut cur_hash := ''
 	for raw_line in raw.split_into_lines() {
 		line := raw_line.trim_right('\x1e').trim_space()

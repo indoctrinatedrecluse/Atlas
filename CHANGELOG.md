@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-31
+
+### Changed
+- **Zero-subprocess updater & registry lookup on Windows:** replaced `curl.exe` and `reg.exe` calls in `app/updater.v` with direct Win32 `wininet.dll` HTTPS (`fs/win_http.v`) and `advapi32.dll` registry queries, completely eliminating console window flashes during startup, update checks, release-note fetches, and installer downloads.
+- Lazy Git Matrix commit shortstats now fetch directly by commit hash (`git show --no-patch --shortstat`) via `load_git_commit_stats_for_hashes()`, making them immune to concurrent commit/rebase `--skip` shifts.
+- Restored pure read-only `build_shell(state &app.AppState)` by triggering lazy Git stats fetches on snapshot completion and page/navigation events instead of during render.
+
+### Fixed
+- Guarded `request_git_stats()` with `git_stats_attempted` so failed or partial `git` shortstat calls never trigger a background retry loop.
+
 ## [1.0.3] - 2026-12-31
 
 ### Changed
@@ -76,7 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.0...v1.0.1

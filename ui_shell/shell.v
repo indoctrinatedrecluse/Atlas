@@ -7,8 +7,8 @@ import domain
 import app
 import fs
 
-// build_shell constructs the root ATLAS window element tree.
-pub fn build_shell(mut state app.AppState) ui.Element {
+// build_shell constructs the root ATLAS window element tree (pure read-only view).
+pub fn build_shell(state &app.AppState) ui.Element {
 	win := ui.bounds()
 	w := math.max(960.0, win.width)
 	h := math.max(640.0, win.height)
@@ -23,9 +23,6 @@ pub fn build_shell(mut state app.AppState) ui.Element {
 	center_x := side_w + 14.0
 	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
 
-	if state.mode == .graph && state.graph_view == 'git' {
-		ensure_git_stats_visible(mut state, center_w, body_h)
-	}
 	center_rect := ui.rect(center_x, body_y, center_w, body_h)
 	center_view := match state.mode {
 		.browser { build_browser_mode(state, center_rect, p) }
@@ -1886,9 +1883,13 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'git_c_prev' {
 			if state.git_commit_page > 0 {
 				state.git_commit_page--
+				request_git_stats_current(mut state)
 			}
 		}
-		'git_c_next' { clamp_next_git_commit_page(mut state) }
+		'git_c_next' {
+			clamp_next_git_commit_page(mut state)
+			request_git_stats_current(mut state)
+		}
 		'git_st_prev' {
 			if state.git_status_page > 0 {
 				state.git_status_page--
@@ -2278,6 +2279,18 @@ fn clamp_next_git_commit_page(mut state app.AppState) {
 	if state.git_commit_page + 1 < total_pages {
 		state.git_commit_page++
 	}
+}
+
+// request_git_stats_current fetches shortstats for the currently visible Git Matrix page.
+fn request_git_stats_current(mut state app.AppState) {
+	win := ui.bounds()
+	w := math.max(960.0, win.width)
+	h := math.max(640.0, win.height)
+	side_w := math.max(150.0, math.min(360.0, state.side_w))
+	insp_w := math.max(220.0, math.min(460.0, state.insp_w))
+	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
+	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
+	ensure_git_stats_visible(mut state, center_w, body_h)
 }
 
 // ensure_git_stats_visible requests shortstat for the timeline page currently on screen.
@@ -3092,15 +3105,23 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 				ui.consume_key()
 				if state.git_commit_page > 0 {
 					state.git_commit_page--
+					request_git_stats_current(mut state)
 				}
 				ui.refresh()
 				return
 			}
-			.page_down { ui.consume_key(); clamp_next_git_commit_page(mut state); ui.refresh(); return }
+			.page_down {
+				ui.consume_key()
+				clamp_next_git_commit_page(mut state)
+				request_git_stats_current(mut state)
+				ui.refresh()
+				return
+			}
 			.up {
 				ui.consume_key()
 				state.move_git_commit(-1)
 				sync_git_commit_page(mut state)
+				request_git_stats_current(mut state)
 				ui.refresh()
 				return
 			}
@@ -3108,6 +3129,7 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 				ui.consume_key()
 				state.move_git_commit(1)
 				sync_git_commit_page(mut state)
+				request_git_stats_current(mut state)
 				ui.refresh()
 				return
 			}
