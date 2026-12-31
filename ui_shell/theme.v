@@ -36,6 +36,10 @@ pub:
 }
 
 pub fn make_palette(high_contrast bool, reduced_effects bool) Palette {
+	return make_palette_accent(high_contrast, reduced_effects, 'yellow')
+}
+
+pub fn make_palette_accent(high_contrast bool, reduced_effects bool, accent_preset string) Palette {
 	if high_contrast {
 		return Palette{
 			bg_root:       0x000000
@@ -64,6 +68,27 @@ pub fn make_palette(high_contrast bool, reduced_effects bool) Palette {
 			effects:       false
 		}
 	}
+	mut prim := u32(0xfacc15)
+	mut prim_dim := u32(0x332807)
+	mut row_act := u32(0x241f0b)
+	match accent_preset {
+		'cyan' {
+			prim = 0x22d3ee
+			prim_dim = 0x0c2c3c
+			row_act = 0x0c2533
+		}
+		'red' {
+			prim = 0xf43f5e
+			prim_dim = 0x3b0d1b
+			row_act = 0x2d0f1a
+		}
+		'green' {
+			prim = 0x10b981
+			prim_dim = 0x0a2e22
+			row_act = 0x0b261d
+		}
+		else {}
+	}
 	return Palette{
 		bg_root:       0x06090f
 		bg_surface:    0x0b101a
@@ -71,10 +96,10 @@ pub fn make_palette(high_contrast bool, reduced_effects bool) Palette {
 		bg_panel:      0x0e1522
 		bg_panel_alt:  0x151e30
 		bg_row_hover:  0x1b263c
-		bg_row_active: 0x241f0b
+		bg_row_active: row_act
 		border:        0x22324c
 		border_soft:   0x172235
-		border_focus:  0xfacc15
+		border_focus:  prim
 		ink:           0xeaf0f8
 		ink_muted:     0x95a7c0
 		ink_dim:       0x60738f
@@ -82,8 +107,8 @@ pub fn make_palette(high_contrast bool, reduced_effects bool) Palette {
 		cyan_dim:      0x0c2c3c
 		magenta:       0xf472b6
 		magenta_dim:   0x38122f
-		yellow:        0xfacc15
-		yellow_dim:    0x332807
+		yellow:        prim
+		yellow_dim:    prim_dim
 		green:         0x34d399
 		red:           0xf87171
 		amber:         0xfbbf24

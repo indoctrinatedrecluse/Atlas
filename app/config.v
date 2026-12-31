@@ -15,6 +15,12 @@ pub mut:
 	insp_w           f64  = 288.0
 	dock_h           f64  = 174.0
 	pane_split       f64  = 0.50
+	theme_accent     string = 'yellow'
+	left_view_grid   bool   = true
+	right_view_grid  bool   = true
+	last_mode        string = 'browser'
+	saved_tabs       []string // "left|right|title"
+	recent_dirs      []string
 }
 
 pub fn config_path() string {
@@ -46,6 +52,29 @@ pub fn load_config(path string) PersistedConfig {
 			'show_hidden' { cfg.show_hidden = val }
 			'use_trash' { cfg.use_trash = val }
 			'compact_density' { cfg.compact_density = val }
+			'left_view_grid' { cfg.left_view_grid = val }
+			'right_view_grid' { cfg.right_view_grid = val }
+			'theme_accent' {
+				a := raw_val.trim('"').trim_space().to_lower()
+				if a in ['yellow', 'cyan', 'red', 'green'] {
+					cfg.theme_accent = a
+				}
+			}
+			'last_mode' {
+				cfg.last_mode = raw_val.trim('"').trim_space().to_lower()
+			}
+			'tab' {
+				s := raw_val.trim('"').trim_space()
+				if s.contains('|') {
+					cfg.saved_tabs << s
+				}
+			}
+			'recent' {
+				s := raw_val.trim('"').trim_space()
+				if s.len > 0 && s !in cfg.recent_dirs && cfg.recent_dirs.len < 15 {
+					cfg.recent_dirs << s
+				}
+			}
 			'side_w' {
 				v := raw_val.f64()
 				if v >= 150 && v <= 360 { cfg.side_w = v }
@@ -73,6 +102,20 @@ pub fn save_config(path string, cfg PersistedConfig) ! {
 	if !os.is_dir(dir) {
 		os.mkdir_all(dir)!
 	}
+	mut tab_lines := []string{}
+	for i, t in cfg.saved_tabs {
+		if i >= 8 {
+			break
+		}
+		tab_lines << 'tab = "${t}"'
+	}
+	mut rec_lines := []string{}
+	for i, r in cfg.recent_dirs {
+		if i >= 15 {
+			break
+		}
+		rec_lines << 'recent = "${r}"'
+	}
 	content := '# ATLAS local preferences
 [ui]
 high_contrast = ${cfg.high_contrast}
@@ -80,6 +123,7 @@ reduced_effects = ${cfg.reduced_effects}
 show_bottom_dock = ${cfg.show_bottom_dock}
 show_hidden = ${cfg.show_hidden}
 compact_density = ${cfg.compact_density}
+theme_accent = "${cfg.theme_accent}"
 
 [layout]
 side_w = ${cfg.side_w:.0f}
@@ -89,9 +133,17 @@ pane_split = ${cfg.pane_split:.3f}
 
 [safety]
 use_trash = ${cfg.use_trash}
+
+[session]
+left_view_grid = ${cfg.left_view_grid}
+right_view_grid = ${cfg.right_view_grid}
+last_mode = "${cfg.last_mode}"
+${tab_lines.join('\n')}
+${rec_lines.join('\n')}
 '
 	tmp_path := '${path}.tmp'
 	os.write_file(tmp_path, content)!
+	os.rm(path) or {}
 	os.mv(tmp_path, path) or {
 		os.rm(tmp_path) or {}
 		return err

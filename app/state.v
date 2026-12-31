@@ -19,6 +19,8 @@ pub enum ModalKind {
 	add_tag
 	goto_path
 	confirm_delete
+	recent_dirs
+	conflict
 	updater
 	command_palette
 }
@@ -144,6 +146,11 @@ pub mut:
 	show_hidden      bool
 	reduced_effects  bool
 	high_contrast    bool
+	theme_accent     string = 'yellow' // 'yellow' | 'cyan' | 'red' | 'green'
+	recent_dirs      []string
+	toast_msg        string
+	toast_color      string = 'cyan'
+	toast_expires    i64
 	active_tag       string // '' = all categories; 'dir'/'media'/'code'/'archive'/'link' filters pane
 	custom_tags      map[string][]string
 	selected_paths   map[string]bool
@@ -179,6 +186,11 @@ pub mut:
 	git_stats_pending_req int
 	git_stats_pending map[string]fs.GitStat
 	pending_delete_paths []string
+	conflict_kind        string // 'copy' | 'move'
+	conflict_src         string
+	conflict_dst         string
+	conflict_remaining   []string
+	conflict_apply_all   bool
 	search_sel       int = -1
 	compare_selected int = -1
 	double_click     bool
@@ -234,11 +246,14 @@ pub mut:
 	bookmarks        []domain.Bookmark
 	quick_dirs       []domain.Bookmark
 	plugins          []domain.PluginManifest
-	preview_text     string
-	preview_hash     string
-	preview_img_path string
-	preview_img_meta string
-	preview_ext      string
+	preview_text      string
+	preview_hash      string
+	hash_match_status string // '' | 'match' | 'mismatch'
+	preview_img_path  string
+	preview_img_meta  string
+	preview_ext       string
+	preview_hex_bytes []u8
+	preview_diff_text string
 	preview_cache_key string
 	backdrop_path    string
 	icon_path        string
@@ -383,6 +398,11 @@ pub fn palette_commands(state &AppState) []PaletteCommand {
 		PaletteCommand{ id: 'cmd_mode_operations', title: 'Switch to Operations Centre', shortcut: 'Ctrl+5', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_mode_plugins', title: 'Switch to Plugins & Extensions', shortcut: 'Ctrl+6', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_goto_path', title: 'Go to path / folder...', shortcut: 'Ctrl+L', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_recent_dirs', title: 'Open Recent Folders jump list', shortcut: 'Ctrl+P', group: 'NAV' },
+		PaletteCommand{ id: 'cmd_theme_yellow', title: 'Accent theme: Cyberpunk Yellow', shortcut: '', group: 'THEME' },
+		PaletteCommand{ id: 'cmd_theme_cyan', title: 'Accent theme: Netrunner Cyan', shortcut: '', group: 'THEME' },
+		PaletteCommand{ id: 'cmd_theme_red', title: 'Accent theme: Arasaka Red', shortcut: '', group: 'THEME' },
+		PaletteCommand{ id: 'cmd_theme_green', title: 'Accent theme: Emerald Matrix', shortcut: '', group: 'THEME' },
 		PaletteCommand{ id: 'cmd_swap_panes', title: 'Swap left and right panes', shortcut: 'Ctrl+Shift+S', group: 'NAV' },
 		PaletteCommand{ id: 'cmd_new_tab', title: 'Open new workspace tab', shortcut: 'Ctrl+T', group: 'TAB' },
 		PaletteCommand{ id: 'cmd_toggle_view', title: 'Toggle Grid / List view in active pane', shortcut: 'Ctrl+G', group: 'VIEW' },
@@ -756,6 +776,7 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	}
 	s.apply_filter(side)
 	s.sync_active_tab()
+	s.record_recent_dir(pane.path)
 	if has_more {
 		stream_target := pane.path
 		spawn fn (mut st AppState, target_side domain.PaneSide, target_path string) {
@@ -1343,6 +1364,74 @@ pub fn (mut s AppState) go_up(side domain.PaneSide) {
 	}
 }
 
+pub fn (mut s AppState) push_toast(msg string, color string) {
+	s.toast_msg = msg
+	s.toast_color = color
+	s.toast_expires = time.now().unix() + 3
+}
+
+pub fn (mut s AppState) record_recent_dir(path string) {
+	clean := path.replace('\\', '/')
+	if clean.len == 0 || clean.contains('::') {
+		return
+	}
+	mut next := [clean]
+	for r in s.recent_dirs {
+		if r != clean && next.len < 15 {
+			next << r
+		}
+	}
+	s.recent_dirs = next
+}
+
+pub fn (mut s AppState) open_recent_dirs_modal() {
+	s.modal = .recent_dirs
+	s.status = '${s.recent_dirs.len} recent folder(s).'
+}
+
+pub fn (mut s AppState) set_theme_accent(preset string) {
+	if preset !in ['yellow', 'cyan', 'red', 'green'] {
+		return
+	}
+	s.theme_accent = preset
+	s.persist_config()
+	s.push_toast('Theme accent: ${preset.to_upper()}', preset)
+	s.status = 'Theme accent switched to ${preset.to_upper()}.'
+}
+
+pub fn (mut s AppState) cycle_theme_accent() {
+	order := ['yellow', 'cyan', 'red', 'green']
+	mut idx := order.index(s.theme_accent)
+	if idx < 0 {
+		idx = 0
+	}
+	s.set_theme_accent(order[(idx + 1) % order.len])
+}
+
+pub fn (mut s AppState) load_git_diff_preview(rel_path string) {
+	if !s.git_snapshot.available || rel_path.len == 0 {
+		return
+	}
+	diff := fs.load_git_file_diff(s.git_snapshot.repo_root, rel_path)
+	s.preview_diff_text = diff
+	s.preview_cache_key = ''
+	if diff.len > 0 {
+		s.inspector_tab = .preview
+		s.status = 'Showing git diff: ${rel_path}'
+	} else {
+		s.status = 'No unified diff for ${rel_path} (untracked or binary).'
+	}
+}
+
+pub fn (mut s AppState) go_forward(side domain.PaneSide) {
+	mut pane := if side == .left { &s.left } else { &s.right }
+	if pane.history_pos >= 0 && pane.history_pos + 1 < pane.history.len {
+		pane.history_pos++
+		target := pane.history[pane.history_pos]
+		s.navigate(side, target, false)
+	}
+}
+
 pub fn (mut s AppState) go_back(side domain.PaneSide) {
 	mut pane := if side == .left { &s.left } else { &s.right }
 	if pane.history_pos > 0 {
@@ -1787,6 +1876,10 @@ pub fn (mut s AppState) tick() bool {
 		}
 		changed = true
 	}
+	if s.toast_msg.len > 0 && time.now().unix() >= s.toast_expires {
+		s.toast_msg = ''
+		changed = true
+	}
 	if !s.using_demo && !s.engine.is_busy() {
 		if s.watcher.check_changed(s.left.path) {
 			s.navigate(.left, s.left.path, false)
@@ -1833,12 +1926,63 @@ pub fn (mut s AppState) apply_persisted_config() {
 	s.insp_w = cfg.insp_w
 	s.dock_h = cfg.dock_h
 	s.pane_split = cfg.pane_split
+	s.theme_accent = if cfg.theme_accent.len > 0 { cfg.theme_accent } else { 'yellow' }
+	s.left.view_mode = if cfg.left_view_grid { .grid } else { .list }
+	s.right.view_mode = if cfg.right_view_grid { .grid } else { .list }
+	s.recent_dirs = cfg.recent_dirs.clone()
+	if cfg.saved_tabs.len > 0 {
+		mut restored := []WorkspaceTab{}
+		for row in cfg.saved_tabs {
+			parts := row.split('|')
+			if parts.len >= 2 && os.is_dir(parts[0]) && os.is_dir(parts[1]) {
+				title := if parts.len >= 3 && parts[2].len > 0 { parts[2] } else { parts[0].all_after_last('/') }
+				restored << WorkspaceTab{
+					title:      if title.len > 0 { title } else { 'Root' }
+					left_path:  parts[0]
+					right_path: parts[1]
+				}
+			}
+		}
+		if restored.len > 0 {
+			s.tabs = restored
+			s.active_tab_idx = 0
+			s.navigate(.left, restored[0].left_path, true)
+			s.navigate(.right, restored[0].right_path, true)
+		}
+	}
+	match cfg.last_mode {
+		'spatial' { s.mode = .spatial }
+		'graph' { s.mode = .graph }
+		'search' { s.mode = .search }
+		'operations' { s.mode = .operations }
+		'plugins' { s.mode = .plugins }
+		'compare' { s.mode = .compare }
+		else {}
+	}
 	if mut s.provider is fs.LocalFS {
 		s.provider.use_trash = cfg.use_trash
 	}
 }
 
 pub fn (s &AppState) persist_config() {
+	mut saved_tabs := []string{}
+	for i, t in s.tabs {
+		if i >= 8 {
+			break
+		}
+		lp := if i == s.active_tab_idx { s.left.path } else { t.left_path }
+		rp := if i == s.active_tab_idx { s.right.path } else { t.right_path }
+		saved_tabs << '${lp}|${rp}|${t.title}'
+	}
+	mode_name := match s.mode {
+		.browser { 'browser' }
+		.spatial { 'spatial' }
+		.graph { 'graph' }
+		.search { 'search' }
+		.operations { 'operations' }
+		.plugins { 'plugins' }
+		.compare { 'compare' }
+	}
 	save_config(config_path(), PersistedConfig{
 		high_contrast:    s.high_contrast
 		reduced_effects:  s.reduced_effects
@@ -1850,6 +1994,12 @@ pub fn (s &AppState) persist_config() {
 		insp_w:           s.insp_w
 		dock_h:           s.dock_h
 		pane_split:       s.pane_split
+		theme_accent:     s.theme_accent
+		left_view_grid:   s.left.view_mode == .grid
+		right_view_grid:  s.right.view_mode == .grid
+		last_mode:        mode_name
+		saved_tabs:       saved_tabs
+		recent_dirs:      s.recent_dirs
 	}) or {}
 }
 
@@ -2204,7 +2354,91 @@ pub fn (mut s AppState) run_bench_10k() {
 	}
 }
 
+pub fn (mut s AppState) verify_hash_against_clipboard(clip string) {
+	if s.preview_hash.len != 64 {
+		s.hash_match_status = ''
+		return
+	}
+	want := clip.trim_space().to_lower()
+	if want.len == 64 && want.bytes().all((it >= `0` && it <= `9`) || (it >= `a` && it <= `f`)) {
+		if s.preview_hash.to_lower() == want {
+			s.hash_match_status = 'match'
+			s.push_toast('SHA-256 MATCH with clipboard!', 'green')
+			s.status = 'SHA-256 MATCH — matches clipboard digest.'
+		} else {
+			s.hash_match_status = 'mismatch'
+			s.push_toast('SHA-256 MISMATCH with clipboard!', 'red')
+			s.status = 'WARNING: SHA-256 MISMATCH against clipboard digest!'
+		}
+	} else {
+		s.hash_match_status = ''
+	}
+}
+
+pub fn (mut s AppState) enqueue_transfer_checked(kind string, src_paths []string) {
+	if src_paths.len == 0 {
+		return
+	}
+	dst_dir := s.other_pane_ref().path
+	op_kind := if kind == 'move' { ops.JobKind.move } else { ops.JobKind.copy }
+	mut queued := 0
+	for i, sp in src_paths {
+		name := sp.all_after_last('/')
+		dst := domain.normalize_join(dst_dir, name)
+		if s.provider.exists(dst) {
+			s.conflict_kind = kind
+			s.conflict_src = sp
+			s.conflict_dst = dst
+			s.conflict_remaining = if i + 1 < src_paths.len { src_paths[i + 1..].clone() } else { []string{} }
+			s.conflict_apply_all = false
+			s.modal = .conflict
+			s.status = 'Conflict detected for ${name} — choose Skip, Keep Both, or Overwrite.'
+			return
+		}
+		s.engine.enqueue(op_kind, sp, dst, .skip)
+		queued++
+	}
+	if queued > 0 {
+		s.push_toast('Queued ${kind.to_upper()} for ${queued} item(s)', 'yellow')
+		s.status = 'Queued ${kind.to_upper()} for ${queued} item(s) -> ${dst_dir}'
+	}
+}
+
+pub fn (mut s AppState) resolve_conflict_choice(choice string) {
+	policy := match choice {
+		'overwrite' { ops.ConflictPolicy.overwrite }
+		'keep_both' { ops.ConflictPolicy.rename_copy }
+		else { ops.ConflictPolicy.skip }
+	}
+	op_kind := if s.conflict_kind == 'move' { ops.JobKind.move } else { ops.JobKind.copy }
+	dst_dir := s.other_pane_ref().path
+	if choice != 'skip' && s.conflict_src.len > 0 {
+		s.engine.enqueue(op_kind, s.conflict_src, s.conflict_dst, policy)
+	}
+	rem := s.conflict_remaining.clone()
+	apply_all := s.conflict_apply_all
+	kind := s.conflict_kind
+	s.conflict_src = ''
+	s.conflict_dst = ''
+	s.conflict_remaining = []string{}
+	s.modal = .none
+	if rem.len == 0 {
+		s.push_toast('Conflict resolved (${choice.replace('_', ' ')})', 'cyan')
+		return
+	}
+	if apply_all {
+		for sp in rem {
+			dst := domain.normalize_join(dst_dir, sp.all_after_last('/'))
+			s.engine.enqueue(op_kind, sp, dst, policy)
+		}
+		s.push_toast('Applied ${choice.replace('_', ' ')} to remaining ${rem.len} item(s)', 'cyan')
+		return
+	}
+	s.enqueue_transfer_checked(kind, rem)
+}
+
 pub fn (mut s AppState) compute_selected_hash() {
+	s.hash_match_status = ''
 	entry := s.active_pane_ref().selected_entry() or {
 		s.status = 'Select a file to hash.'
 		return
@@ -2380,6 +2614,8 @@ pub fn (mut s AppState) refresh_preview() {
 	s.preview_cache_key = cache_key
 	s.preview_img_path = ''
 	s.preview_img_meta = ''
+	s.preview_hex_bytes = []u8{}
+	s.preview_diff_text = ''
 	s.preview_ext = entry.extension
 	if entry.kind == .dir {
 		s.preview_text = 'Directory: ${entry.path}\nItems: ${entry.item_count}\nModified: ${entry.formatted_modified()}'
@@ -2422,7 +2658,10 @@ pub fn (mut s AppState) refresh_preview() {
 		s.preview_text = domain.sanitize_text_preview(raw, 2000)
 		return
 	}
-	s.preview_text = 'Binary preview pending Phase 2 provider\n\nFile: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nType: ${domain.kind_badge(entry)}'
+	if raw := s.provider.read_bytes(entry.path, 1024) {
+		s.preview_hex_bytes = raw
+	}
+	s.preview_text = 'Binary file: ${entry.name}\nSize: ${domain.format_bytes(entry.size)}\nType: ${domain.kind_badge(entry)}'
 }
 
 

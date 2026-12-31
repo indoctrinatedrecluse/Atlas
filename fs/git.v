@@ -754,3 +754,23 @@ pub fn load_git_commit_files(root string, hash string) []domain.GitCommitFile {
 	}
 	return out_files
 }
+
+// load_git_file_diff returns the bounded unified diff for a working-tree file
+// (unstaged first, falling back to staged HEAD diff). Uses create_no_window via git_run.
+pub fn load_git_file_diff(root string, rel_path string) string {
+	git_bin := probe_git()
+	if git_bin.len == 0 || root.len == 0 || rel_path.len == 0 {
+		return ''
+	}
+	mut code, mut out, _ := git_run(git_bin, root, ['diff', '--no-color', '--unified=3', '--', rel_path])
+	if code != 0 || out.trim_space().len == 0 {
+		code, out, _ = git_run(git_bin, root, ['diff', '--cached', '--no-color', '--unified=3', '--', rel_path])
+	}
+	if code != 0 || out.trim_space().len == 0 {
+		return ''
+	}
+	if out.len > 8192 {
+		return out[..8192] + '\n... (diff truncated at 8 KB)'
+	}
+	return out
+}

@@ -12,7 +12,7 @@ pub fn build_shell(state &app.AppState) ui.Element {
 	win := ui.bounds()
 	w := math.max(960.0, win.width)
 	h := math.max(640.0, win.height)
-	p := make_palette(state.high_contrast, state.reduced_effects)
+	p := make_palette_accent(state.high_contrast, state.reduced_effects, state.theme_accent)
 
 	top_h := 50.0
 	status_h := 30.0
@@ -55,9 +55,16 @@ pub fn build_shell(state &app.AppState) ui.Element {
 	if state.ctx_open {
 		children << build_context_menu(state, w, h, p)
 	}
+	if state.toast_msg.len > 0 {
+		children << build_toast(state, w, h, p)
+	}
 	if state.modal != .none {
 		if state.modal == .updater {
 			children << build_updater_modal(state, w, h, p)
+		} else if state.modal == .conflict {
+			children << build_conflict_modal(state, w, h, p)
+		} else if state.modal == .recent_dirs {
+			children << build_recent_dirs_modal(state, w, h, p)
 		} else {
 			children << build_modal_overlay(state, w, h, p)
 		}
@@ -640,7 +647,21 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 						lines:       0
 						valign:      .top
 					})
-					ry += 32.0
+					ry += 30.0
+					if state.hash_match_status.len > 0 {
+						matched := state.hash_match_status == 'match'
+						mcol := if matched { p.green } else { p.red }
+						kids << ui.view('insp_hash_badge', ui.rect(12, ry, frame.width - 24, 18), box_bordered(if matched { u32(0x0c2c22) } else { u32(0x2e1318) }, mcol, 4, 1), [
+							ui.label('insp_hash_bl', if matched { 'CLIPBOARD SHA-256 MATCH' } else { 'CLIPBOARD SHA-256 MISMATCH' }, ui.rect(6, 2, frame.width - 36, 14), ui.TextStyle{
+								color:       mcol
+								size:        8
+								font_family: mono_font
+								bold:        true
+								align:       .center
+							}),
+						])
+						ry += 24.0
+					}
 				}
 
 				// SIZE BREAKDOWN mini Donut Chart (matches Mockup 4 top!)
@@ -768,7 +789,9 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 				}
 			}
 			.preview {
-				if state.preview_img_path.len > 0 {
+				if state.preview_diff_text.len > 0 {
+					kids << build_diff_preview('insp_diff', state.preview_diff_text, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
+				} else if state.preview_img_path.len > 0 {
 					img_h := math.min(220.0, math.max(110.0, frame.height - 270.0))
 					kids << ui.view('insp_img_wrap', ui.rect(10, 162, frame.width - 20, img_h), box_bordered(p.bg_root, p.magenta, 4, 1), [
 						ui.image('insp_img', state.preview_img_path, ui.rect(4, 4, frame.width - 28, img_h - 8)),
@@ -790,8 +813,12 @@ fn build_inspector(state &app.AppState, frame ui.Rect, p Palette) ui.Element {
 						lines:       0
 						valign:      .top
 					})
-				} else if domain.is_text_ext(state.preview_ext) || state.preview_ext in ['v', 'vml', 'py', 'js', 'ts', 'json', 'toml', 'md', 'sql', 'c', 'h', 'go', 'rs'] {
+				} else if state.preview_ext == 'md' {
+					kids << build_markdown_preview('insp_md', state.preview_text, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
+				} else if domain.is_text_ext(state.preview_ext) || state.preview_ext in ['v', 'vml', 'py', 'js', 'ts', 'json', 'toml', 'sql', 'c', 'h', 'go', 'rs'] {
 					kids << build_syntax_preview('insp_syntax', state.preview_text, state.preview_ext, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
+				} else if state.preview_hex_bytes.len > 0 {
+					kids << build_hex_preview('insp_hex', state.preview_hex_bytes, ui.rect(10, 162, frame.width - 20, math.max(100.0, frame.height - 174)), p)
 				} else {
 					kids << ui.view('insp_prev_box', ui.rect(10, 162, frame.width - 20, math.max(80.0, frame.height - 174)), box_bordered(p.bg_root, p.border, 4, 1), [
 						ui.label('insp_prev_txt', text_trunc(state.preview_text, 1400), ui.rect(8, 8, frame.width - 36, math.max(64.0, frame.height - 190)), ui.TextStyle{
@@ -1159,7 +1186,20 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'insp_tab_info' { state.inspector_tab = .info }
 		'about_github' { state.open_url('https://github.com/indoctrinatedrecluse/') }
 		'about_portfolio' { state.open_url('https://portfolio-flutter-78bcf.web.app/') }
-		'insp_hash_btn' { state.compute_selected_hash(); state.inspector_tab = .inspector }
+		'insp_hash_btn' {
+			state.compute_selected_hash()
+			state.verify_hash_against_clipboard(ui.clipboard_text() or { '' })
+			state.inspector_tab = .inspector
+		}
+		'toast_chip' { state.toast_msg = '' }
+		'cf_skip' { state.resolve_conflict_choice('skip') }
+		'cf_keep_both' { state.resolve_conflict_choice('keep_both') }
+		'cf_overwrite' { state.resolve_conflict_choice('overwrite') }
+		'cf_apply_all' { state.conflict_apply_all = !state.conflict_apply_all }
+		'left_fwd' { state.go_forward(.left) }
+		'right_fwd' { state.go_forward(.right) }
+		'left_pathbar_edit' { state.active_pane = .left; state.open_goto_path_modal() }
+		'right_pathbar_edit' { state.active_pane = .right; state.open_goto_path_modal() }
 		'insp_qa_tag', 'insp_tag_plus' { state.open_add_tag_modal() }
 		'insp_qa_ren', 'act_rename' { state.open_rename_modal() }
 		'insp_qa_open' { state.open_selected_default() }
@@ -1291,6 +1331,7 @@ pub fn handle_event(mut state app.AppState, id string) {
 			state.close_context_menu()
 			if p.len > 0 {
 				ui.set_clipboard_text(p)
+				state.push_toast('Copied path to clipboard', 'cyan')
 				state.status = 'Copied path to clipboard: ${p}'
 			}
 		}
@@ -1302,11 +1343,17 @@ pub fn handle_event(mut state app.AppState, id string) {
 			state.close_context_menu()
 			if nm.len > 0 {
 				ui.set_clipboard_text(nm)
+				state.push_toast('Copied "${nm}"', 'cyan')
 				state.status = 'Copied name to clipboard: ${nm}'
 			}
 		}
 		'ctx_add_tag' { state.close_context_menu(); state.open_add_tag_modal() }
-		'ctx_hash' { state.close_context_menu(); state.compute_selected_hash(); state.inspector_tab = .inspector }
+		'ctx_hash' {
+			state.close_context_menu()
+			state.compute_selected_hash()
+			state.verify_hash_against_clipboard(ui.clipboard_text() or { '' })
+			state.inspector_tab = .inspector
+		}
 		'ctx_inspect' { state.close_context_menu(); state.inspector_tab = .inspector }
 		'ctx_pin' {
 			mut p := state.ctx_target
@@ -2013,7 +2060,16 @@ fn run_palette_command(mut state app.AppState, cmd_id string) {
 		'cmd_toggle_dock' { state.show_bottom_dock = !state.show_bottom_dock; state.persist_config() }
 		'cmd_toggle_effects' { state.reduced_effects = !state.reduced_effects; state.persist_config() }
 		'cmd_toggle_contrast' { state.high_contrast = !state.high_contrast; state.persist_config() }
-		'cmd_hash' { state.compute_selected_hash(); state.inspector_tab = .inspector }
+		'cmd_hash' {
+			state.compute_selected_hash()
+			state.verify_hash_against_clipboard(ui.clipboard_text() or { '' })
+			state.inspector_tab = .inspector
+		}
+		'cmd_recent_dirs' { state.open_recent_dirs_modal() }
+		'cmd_theme_yellow' { state.set_theme_accent('yellow') }
+		'cmd_theme_cyan' { state.set_theme_accent('cyan') }
+		'cmd_theme_red' { state.set_theme_accent('red') }
+		'cmd_theme_green' { state.set_theme_accent('green') }
 		'cmd_index_now' { state.rebuild_index(); state.set_mode(.search) }
 		'cmd_find_dups' { state.scan_duplicates() }
 		'cmd_open_term' { state.launch_terminal() }
@@ -2180,8 +2236,16 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 			if state.double_click {
 				state.open_external_path(full)
 			} else {
-				state.status = 'Working tree: ${se.label} ${se.path} (double-click to open)'
+				state.load_git_diff_preview(se.path)
 			}
+		}
+	} else if id.starts_with('recent_dir_') {
+		idx := id[11..].int()
+		if idx >= 0 && idx < state.recent_dirs.len {
+			target := state.recent_dirs[idx]
+			state.close_modal()
+			state.navigate(state.active_pane, target, true)
+			state.set_mode(.browser)
 		}
 	} else if id.starts_with('git_repo_') {
 		idx := id[9..].int()
@@ -3077,6 +3141,28 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 				if state.modal == .none {
 					ui.consume_key()
 					state.open_goto_path_modal()
+					ui.refresh()
+					return
+				}
+			}
+			.p {
+				if state.modal == .none {
+					ui.consume_key()
+					state.open_recent_dirs_modal()
+					ui.refresh()
+					return
+				}
+			}
+			.f {
+				if state.modal == .none {
+					ui.consume_key()
+					if state.mode == .search {
+						ui.focus('global_search_input')
+					} else {
+						state.set_mode(.browser)
+						fid := if state.active_pane == .left { 'left_filter' } else { 'right_filter' }
+						ui.focus(fid)
+					}
 					ui.refresh()
 					return
 				}

@@ -106,21 +106,29 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 	}
 	kids << ui.view('${prefix}_hdr_bg', ui.rect(1, 3, frame.width - 2, header_h - 3), box_gradient(p.bg_surface_hi, p.bg_surface, 90, 0, p.border_soft, 0, p.effects), []ui.Element{})
 
-	kids << ui.button('${prefix}_back', '<', ui.rect(6, 6, 24, 23), box_bordered(p.bg_panel_alt, p.border, 4, 1), ui.TextStyle{
+	kids << ui.button('${prefix}_back', '<', ui.rect(6, 6, 22, 23), box_bordered(p.bg_panel_alt, p.border, 4, 1), ui.TextStyle{
 		color:       p.ink
-		size:        11
+		size:        10
 		font_family: mono_font
 		bold:        true
 		align:       .center
 	})
-	kids << ui.button('${prefix}_up', '^', ui.rect(33, 6, 24, 23), box_bordered(p.bg_panel_alt, p.border, 4, 1), ui.TextStyle{
-		color:       p.ink
-		size:        11
+	can_fwd := pane.history_pos >= 0 && pane.history_pos + 1 < pane.history.len
+	kids << ui.button('${prefix}_fwd', '>', ui.rect(30, 6, 22, 23), box_bordered(p.bg_panel_alt, if can_fwd { p.cyan } else { p.border_soft }, 4, 1), ui.TextStyle{
+		color:       if can_fwd { p.cyan } else { p.ink_dim }
+		size:        10
 		font_family: mono_font
 		bold:        true
 		align:       .center
 	})
-	kids << ui.button('${prefix}_focus', if side == .left { 'L' } else { 'R' }, ui.rect(60, 6, 22, 23), box_glow(if is_active { p.yellow } else { p.bg_panel_alt }, if is_active { p.yellow } else { p.border }, 4, 1, p.yellow, 0.25, p.effects && is_active), ui.TextStyle{
+	kids << ui.button('${prefix}_up', '^', ui.rect(54, 6, 22, 23), box_bordered(p.bg_panel_alt, p.border, 4, 1), ui.TextStyle{
+		color:       p.ink
+		size:        10
+		font_family: mono_font
+		bold:        true
+		align:       .center
+	})
+	kids << ui.button('${prefix}_focus', if side == .left { 'L' } else { 'R' }, ui.rect(78, 6, 20, 23), box_glow(if is_active { p.yellow } else { p.bg_panel_alt }, if is_active { p.yellow } else { p.border }, 4, 1, p.yellow, 0.25, p.effects && is_active), ui.TextStyle{
 		color:       if is_active { p.on_accent } else { p.ink_muted }
 		size:        9
 		font_family: mono_font
@@ -129,8 +137,14 @@ fn build_pane(prefix string, side domain.PaneSide, pane app.PaneState, is_active
 	})
 
 	crumbs := domain.breadcrumbs(pane.path)
-	mut cx := 88.0
+	mut cx := 103.0
 	max_cx := frame.width - 106.0
+	if max_cx > cx + 10.0 {
+		// Invisible click-to-edit pathbar strip behind breadcrumbs (opens Ctrl+L Go To Path)
+		kids << ui.button('${prefix}_pathbar_edit', '', ui.rect(cx, 6, max_cx - cx, 23), box_flat_transparent(), ui.TextStyle{
+			size: 1
+		})
+	}
 	start_crumb := if crumbs.len > 4 { crumbs.len - 4 } else { 0 }
 	for i := start_crumb; i < crumbs.len; i++ {
 		c := crumbs[i]
@@ -370,7 +384,13 @@ fn build_list_viewport(prefix string, pane app.PaneState, multi_sel map[string]b
 				p.bg_surface
 			}
 			size_str := if e.kind == .dir {
-				if e.item_count > 0 { '${e.item_count} it' } else { '<DIR>' }
+				if e.size > 0 {
+					domain.format_bytes(e.size)
+				} else if e.item_count > 0 {
+					'${e.item_count} it'
+				} else {
+					'<DIR>'
+				}
 			} else {
 				domain.format_bytes(e.size)
 			}

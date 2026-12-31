@@ -105,12 +105,7 @@ pub fn (mut s AppState) batch_enqueue_copy() {
 		s.status = 'Nothing selected to copy.'
 		return
 	}
-	dst_dir := s.other_pane_ref().path
-	for e in items {
-		dst := domain.normalize_join(dst_dir, e.name)
-		s.engine.enqueue(.copy, e.path, dst, .rename_copy)
-	}
-	s.status = 'Queued COPY for ${items.len} item(s) -> ${dst_dir}'
+	s.enqueue_transfer_checked('copy', items.map(it.path))
 }
 
 pub fn (mut s AppState) batch_enqueue_move() {
@@ -119,12 +114,7 @@ pub fn (mut s AppState) batch_enqueue_move() {
 		s.status = 'Nothing selected to move.'
 		return
 	}
-	dst_dir := s.other_pane_ref().path
-	for e in items {
-		dst := domain.normalize_join(dst_dir, e.name)
-		s.engine.enqueue(.move, e.path, dst, .skip)
-	}
-	s.status = 'Queued MOVE for ${items.len} item(s) -> ${dst_dir}'
+	s.enqueue_transfer_checked('move', items.map(it.path))
 }
 
 pub fn (mut s AppState) batch_enqueue_delete() {
