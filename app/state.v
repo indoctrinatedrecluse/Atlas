@@ -151,6 +151,7 @@ pub mut:
 	search_facet     string // '' | 'code' | 'media' | 'archive' | 'docs' | 'big1m' | 'big100m'
 	search_results   []domain.Entry
 	search_page      int
+	search_scope_root string
 	saved_searches   []string
 	dup_summary      string
 	dup_groups       []ops.DuplicateGroup
@@ -185,6 +186,7 @@ pub mut:
 	last_click_x     f64
 	last_click_y     f64
 	spatial_page     int
+	spatial_filter   string
 	compare_rows     []CompareRow
 	compare_page     int
 	compare_filter   string
@@ -488,6 +490,9 @@ pub fn (mut s AppState) set_mode(mode domain.AppMode) {
 	if s.mode == mode {
 		return
 	}
+	if s.mode == .spatial && mode != .spatial {
+		s.spatial_filter = ''
+	}
 	s.mode = mode
 	if mode == .graph {
 		s.refresh_graph_context()
@@ -738,6 +743,7 @@ pub fn (mut s AppState) navigate(side domain.PaneSide, path string, push_history
 	s.selected_paths = map[string]bool{}
 	if side == s.active_pane {
 		s.spatial_page = 0
+		s.spatial_filter = ''
 	}
 	if push_history {
 		if pane.history_pos + 1 < pane.history.len {

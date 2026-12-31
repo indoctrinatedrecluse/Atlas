@@ -1847,6 +1847,12 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'sp_up' { state.go_up(state.active_pane) }
 		'sp_rescan' { state.rescan_active_dir() }
 		'sp_open' { state.activate_selected(state.active_pane) }
+		'sp_filter_clear' { state.spatial_filter = ''; state.spatial_page = 0 }
+		'sp_filter_escalate' {
+			state.escalate_spatial_search()
+			ui.focus('global_search_input')
+		}
+		'search_scope_clear' { state.clear_search_scope() }
 		'sp_prev' {
 			if state.spatial_page > 0 {
 				state.spatial_page--
@@ -2123,8 +2129,7 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		}
 	} else if id.starts_with('spatial_tile_') {
 		idx := id[13..].int()
-		pane := state.active_pane_ref()
-		ranked := pane.cached_top_ranked
+		ranked := state.spatial_ranked_entries()
 		if idx >= 0 && idx < ranked.len {
 			target := ranked[idx]
 			if state.double_click {
@@ -2380,7 +2385,7 @@ fn clamp_next_spatial_page(mut state app.AppState) {
 	cols := if center_w >= 820 { 4 } else { 3 }
 	rows := math.max(1, math.min(4, int(stage_h / 90.0)))
 	page_size := cols * rows
-	total_n := state.active_pane_ref().cached_top_ranked.len
+	total_n := state.spatial_ranked_entries().len
 	total_pages := math.max(1, (total_n + page_size - 1) / page_size)
 	if state.spatial_page + 1 < total_pages {
 		state.spatial_page++
@@ -2986,6 +2991,13 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			ui.refresh()
 			return
 		}
+		if state.mode == .spatial && state.spatial_filter.len > 0 {
+			ui.consume_key()
+			state.spatial_filter = ''
+			state.spatial_page = 0
+			ui.refresh()
+			return
+		}
 		if state.selected_count() > 0 {
 			ui.consume_key()
 			state.clear_selection()
@@ -3162,6 +3174,53 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			else {}
 		}
 	}
+	// Inline type-to-filter ONLY on the SPATIAL tab (Tab escalates to recursive SEARCH).
+	if state.mode == .spatial && !state.ctx_open && !ev.ctrl && !ev.alt && !ev.cmd {
+		if state.spatial_filter.len > 0 {
+			match ev.code {
+				.backspace {
+					ui.consume_key()
+					state.spatial_filter = state.spatial_filter[..state.spatial_filter.len - 1]
+					state.spatial_page = 0
+					ui.refresh()
+					return
+				}
+				.tab {
+					ui.consume_key()
+					state.escalate_spatial_search()
+					ui.focus('global_search_input')
+					ui.refresh()
+					return
+				}
+				.enter {
+					ui.consume_key()
+					matches := state.spatial_ranked_entries()
+					if matches.len > 0 {
+						state.select_by_path(matches[0].path)
+						state.activate_selected(state.active_pane)
+					}
+					ui.refresh()
+					return
+				}
+				.space {
+					ui.consume_key()
+					state.spatial_filter += ' '
+					state.spatial_page = 0
+					ui.refresh()
+					return
+				}
+				else {}
+			}
+		}
+		ch := spatial_filter_char(ev)
+		if ch.len > 0 {
+			ui.consume_key()
+			state.spatial_filter += ch
+			state.spatial_page = 0
+			ui.refresh()
+			return
+		}
+	}
 	rows, cols := active_pane_layout(state)
 	grid := state.active_pane_ref().view_mode == .grid
 	step := if grid { cols } else { 1 }
@@ -3254,4 +3313,19 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 		else { return }
 	}
 	ui.refresh()
+}
+
+fn spatial_filter_char(ev ui.KeyEvent) string {
+	code := int(ev.code)
+	if code >= int(ui.KeyCode.a) && code <= int(ui.KeyCode.z) {
+		return u8(code + 32).ascii_str()
+	}
+	if code >= int(ui.KeyCode._0) && code <= int(ui.KeyCode._9) {
+		return u8(code).ascii_str()
+	}
+	return match ev.code {
+		.period { '.' }
+		.minus { if ev.shift { '_' } else { '-' } }
+		else { '' }
+	}
 }

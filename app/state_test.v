@@ -73,3 +73,35 @@ fn test_custom_tags_and_telemetry() {
 	assert state.telemetry.cpu_history.len == 12
 	assert state.telemetry.ram_history.len == 12
 }
+
+fn test_spatial_filter_and_escalate() {
+	mut state := new_demo_state()
+	state.set_mode(.spatial)
+	root := state.active_pane_ref().path
+	total := state.spatial_ranked_entries().len
+	assert total > 0
+
+	state.spatial_filter = 'readme'
+	narrowed := state.spatial_ranked_entries()
+	assert narrowed.len > 0 && narrowed.len < total
+
+	// Escalate promotes query into recursive Search scoped to current Spatial folder.
+	state.escalate_spatial_search()
+	assert state.mode == .search
+	assert state.spatial_filter == ''
+	assert state.search_scope_root == root
+	assert state.search_results.len > 0
+	for hit in state.search_results {
+		assert hit.path.starts_with(root)
+	}
+
+	// Clearing scope widens back to normal search.
+	state.clear_search_scope()
+	assert state.search_scope_root == ''
+
+	// Leaving SPATIAL clears any active inline filter.
+	state.set_mode(.spatial)
+	state.spatial_filter = 'tmp'
+	state.set_mode(.browser)
+	assert state.spatial_filter == ''
+}

@@ -13,8 +13,8 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 	header_h := 50.0
 	map_bar_h := 96.0
 
-	// Use precomputed cached_top_ranked (zero per-frame clone/sort!).
-	ranked := pane.cached_top_ranked
+	// Use cached ranked list filtered live by Spatial type-to-filter (zero per-frame sort!).
+	ranked := state.spatial_ranked_entries()
 	mut total_bytes := i64(0)
 	mut max_bytes := i64(0)
 	for e in ranked {
@@ -85,9 +85,11 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 	]
 
 	// Balanced 4-column glowing cluster cards with clean pagination across ALL items!
+	filter_on := state.spatial_filter.len > 0
+	filter_h := if filter_on { 32.0 } else { 0.0 }
 	pager_h := 28.0
 	stage_y := header_h + 12.0
-	stage_h := math.max(140.0, bounds.height - stage_y - pager_h - map_bar_h - 12.0)
+	stage_h := math.max(120.0, bounds.height - stage_y - filter_h - pager_h - map_bar_h - 12.0)
 	pad := 14.0
 	gap := 10.0
 	cols := if bounds.width >= 820 { 4 } else { 3 }
@@ -175,11 +177,60 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 	}
 
 	if ranked.len == 0 {
-		kids << ui.label('sp_empty', 'No entries in this folder to visualize.', ui.rect(20, 110, bounds.width - 40, 28), ui.TextStyle{
-			color: p.ink_dim
-			size:  13
+		empty_msg := if filter_on {
+			'No matches for "${state.spatial_filter}" here — press Tab for recursive Search.'
+		} else {
+			'No entries in this folder to visualize.'
+		}
+		kids << ui.label('sp_empty', empty_msg, ui.rect(20, 110, bounds.width - 40, 28), ui.TextStyle{
+			color: if filter_on { p.yellow } else { p.ink_dim }
+			size:  12
 			align: .center
 		})
+	}
+
+	// Neon inline type-to-filter HUD bar (SPATIAL only — Tab escalates to recursive SEARCH!)
+	if filter_on {
+		fb_y := bounds.height - map_bar_h - pager_h - filter_h - 4.0
+		fb_w := bounds.width - 28.0
+		esc_w := if bounds.width >= 560.0 { 166.0 } else { 112.0 }
+		esc_lbl := if bounds.width >= 560.0 { 'TAB -> RECURSIVE SEARCH' } else { 'TAB -> SEARCH' }
+		kids << ui.view('sp_filter_bar', ui.rect(14, fb_y, fb_w, filter_h - 4), box_glow(p.bg_panel, p.cyan, 5, 1, p.cyan, 0.30, p.effects), [
+			ui.view('sp_fb_accent', ui.rect(0, 0, 3, filter_h - 4), box_flat(p.yellow, 2), []ui.Element{}),
+			ui.label('sp_fb_tag', 'FILTER:', ui.rect(10, 6, 54, 16), ui.TextStyle{
+				color:       p.cyan
+				size:        9
+				font_family: mono_font
+				bold:        true
+			}),
+			ui.label('sp_fb_txt', '${state.spatial_filter}_', ui.rect(64, 5, math.max(60.0, fb_w - esc_w - 172), 18), ui.TextStyle{
+				color:       p.yellow
+				size:        11
+				font_family: mono_font
+				bold:        true
+			}),
+			ui.label('sp_fb_cnt', '${ranked.len} match${if ranked.len == 1 { '' } else { 'es' }}', ui.rect(fb_w - esc_w - 104, 6, 68, 16), ui.TextStyle{
+				color:       if ranked.len > 0 { p.green } else { p.red }
+				size:        8
+				font_family: mono_font
+				bold:        true
+				align:       .right
+			}),
+			ui.button('sp_filter_escalate', esc_lbl, ui.rect(fb_w - esc_w - 28, 3, esc_w, 22), box_bordered(p.magenta_dim, p.magenta, 4, 1), ui.TextStyle{
+				color:       p.magenta
+				size:        8
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+			ui.button('sp_filter_clear', 'x', ui.rect(fb_w - 24, 3, 20, 22), box_bordered(p.bg_panel_alt, p.border, 4, 1), ui.TextStyle{
+				color:       p.ink_muted
+				size:        9
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+		])
 	}
 
 	// Neon pagination bar directly beneath the cluster grid (with PgUp / PgDn support!)
@@ -195,7 +246,7 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 			bold:        true
 			align:       .center
 		}),
-		ui.label('sp_page_lbl', 'PAGE ${cur_page + 1} / ${total_pages}  ·  ${shown_range}' + if bounds.width >= 560.0 { '  (PgUp / PgDn)' } else { '' }, ui.rect(84, 3, math.max(120.0, bounds.width - 194), 16), ui.TextStyle{
+		ui.label('sp_page_lbl', 'PAGE ${cur_page + 1} / ${total_pages}  ·  ${shown_range}' + if bounds.width >= 560.0 { '  (type to filter · PgUp/PgDn)' } else { '' }, ui.rect(84, 3, math.max(120.0, bounds.width - 194), 16), ui.TextStyle{
 			color:       if total_pages > 1 { p.yellow } else { p.ink_dim }
 			size:        9
 			font_family: mono_font
@@ -526,6 +577,20 @@ pub fn build_search_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Elem
 			align:       .center
 		})
 		fx += fw + 6.0
+	}
+	if state.search_scope_root.len > 0 {
+		sn := state.search_scope_root.all_after_last('/')
+		slbl := 'SCOPE: ${text_trunc(if sn.len > 0 { sn } else { state.search_scope_root }, 16)} (rec) x'
+		sw := math.min(bounds.width - 14.0 - fx, math.max(110.0, f64(slbl.len) * 6.4 + 16.0))
+		if sw >= 96.0 {
+			kids << ui.button('search_scope_clear', slbl, ui.rect(fx, y, sw, 22), box_bordered(p.yellow_dim, p.yellow, 11, 1), ui.TextStyle{
+				color:       p.yellow
+				size:        8
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+		}
 	}
 	y += 30.0
 	if state.saved_searches.len > 0 {

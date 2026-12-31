@@ -703,6 +703,74 @@ pub fn (mut s AppState) set_search_facet(facet string) {
 	s.run_search_with_facets(s.search_query)
 }
 
+// spatial_ranked_entries returns active pane's cached ranked list, narrowed live
+// by spatial_filter when the user types inside the SPATIAL tab.
+pub fn (s &AppState) spatial_ranked_entries() []domain.Entry {
+	ranked := s.active_pane_ref().cached_top_ranked
+	q := s.spatial_filter.trim_space().to_lower()
+	if q.len == 0 {
+		return ranked
+	}
+	return ranked.filter(it.name.to_lower().contains(q) || it.extension.to_lower().contains(q))
+}
+
+// escalate_spatial_search promotes the Spatial inline filter into the SEARCH tab
+// with the current Spatial folder locked as a recursive search target root.
+pub fn (mut s AppState) escalate_spatial_search() {
+	root := s.active_pane_ref().path
+	query := s.spatial_filter.trim_space()
+	s.spatial_filter = ''
+	s.search_scope_root = root
+	s.set_mode(.search)
+	s.run_search_with_facets(query)
+}
+
+pub fn (mut s AppState) clear_search_scope() {
+	s.search_scope_root = ''
+	s.run_search_with_facets(s.search_query)
+}
+
+fn (s &AppState) run_scoped_recursive_search(root string, query string, exts []string, min_sz i64) []domain.Entry {
+	q := query.trim_space().to_lower()
+	mut hits := []domain.Entry{}
+	mut visited := map[string]bool{}
+	mut queue := [root]
+	mut head := 0
+	mut scanned := 0
+	for head < queue.len && scanned < 600 && hits.len < 200 {
+		dir := queue[head]
+		head++
+		if visited[dir] {
+			continue
+		}
+		visited[dir] = true
+		scanned++
+		entries := s.provider.list(dir) or { continue }
+		for e in entries {
+			if e.name in ['node_modules', '.git', 'target', '.dart_tool', '\$RECYCLE.BIN', '\$Recycle.Bin', 'System Volume Information'] {
+				continue
+			}
+			if e.kind == .dir && queue.len - head < 512 {
+				queue << e.path
+			}
+			if q.len > 0 && !e.name.to_lower().contains(q) && !e.extension.to_lower().contains(q) {
+				continue
+			}
+			if exts.len > 0 && e.extension !in exts {
+				continue
+			}
+			if min_sz > 0 && e.size < min_sz {
+				continue
+			}
+			hits << e
+			if hits.len >= 200 {
+				break
+			}
+		}
+	}
+	return hits
+}
+
 pub fn (mut s AppState) run_search_with_facets(query string) {
 	s.search_sel = -1
 	s.search_query = query
@@ -716,6 +784,14 @@ pub fn (mut s AppState) run_search_with_facets(query string) {
 		'big1m' { min_sz = 1024 * 1024 }
 		'big100m' { min_sz = 100 * 1024 * 1024 }
 		else {}
+	}
+	if s.search_scope_root.len > 0 {
+		hits := s.run_scoped_recursive_search(s.search_scope_root, query, exts, min_sz)
+		s.search_results = hits
+		s.search_page = 0
+		scope_name := s.search_scope_root.all_after_last('/')
+		s.status = 'Recursive search in ${if scope_name.len > 0 { scope_name } else { s.search_scope_root }}: ${hits.len} match(es).'
+		return
 	}
 	if s.idx_ready && s.indexed_count > 0 {
 		q := domain.Query{
