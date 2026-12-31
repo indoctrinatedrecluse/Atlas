@@ -44,6 +44,12 @@ pub fn probe_everything() EverythingStatus {
 // search_everything queries Everything via safe arg arrays (no shell concatenation)
 // and returns up to `limit` real domain.Entry matches across all indexed drives.
 pub fn search_everything(status EverythingStatus, query string, limit int) ![]domain.Entry {
+	return search_everything_scoped(status, query, '', limit)
+}
+
+// search_everything_scoped restricts results directly inside Everything via `-path`
+// so global hits outside the scope folder never crowd out matching files.
+pub fn search_everything_scoped(status EverythingStatus, query string, scope_root string, limit int) ![]domain.Entry {
 	if !status.available || status.exe_path.len == 0 {
 		return error('Everything CLI is not installed')
 	}
@@ -52,9 +58,16 @@ pub fn search_everything(status EverythingStatus, query string, limit int) ![]do
 		return []domain.Entry{}
 	}
 	max_n := if limit > 0 { limit } else { 80 }
+	mut args := ['-n', max_n.str()]
+	scope := scope_root.trim_space()
+	if scope.len > 0 {
+		win_scope := scope.replace('/', '\\').trim_right('\\')
+		args << ['-path', if win_scope.len == 2 && win_scope[1] == `:` { '${win_scope}\\' } else { win_scope }]
+	}
+	args << q
 	mut p := os.new_process(status.exe_path)
 	p.create_no_window = true
-	p.set_args(['-n', max_n.str(), q])
+	p.set_args(args)
 	p.set_redirect_stdio()
 	p.run()
 	out := p.stdout_slurp()

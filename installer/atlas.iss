@@ -9,7 +9,7 @@
 ;   - Uninstaller executable
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.5"
+  #define MyAppVersion "1.1.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "indoctrinatedrecluse"

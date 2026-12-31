@@ -2510,19 +2510,18 @@ pub fn (mut s AppState) run_everything_search(query string) {
 		return
 	}
 	sw := time.new_stopwatch()
-	raw_hits := fs.search_everything(s.everything, query, 80) or {
+	scope := s.search_scope_root
+	raw_hits := fs.search_everything_scoped(s.everything, query, scope, 80) or {
 		s.status = 'Everything: ${err.msg()}'
 		return
 	}
-	mut hits := []domain.Entry{}
+	mut hits := raw_hits.clone()
 	mut scope_suffix := ''
-	if s.search_scope_root.len > 0 {
-		root_low := s.search_scope_root.trim_right('/').replace('\\', '/').to_lower()
+	if scope.len > 0 {
+		root_low := scope.trim_right('/').replace('\\', '/').to_lower()
 		prefix := root_low + '/'
 		hits = raw_hits.filter(it.path.replace('\\', '/').to_lower().starts_with(prefix))
-		scope_suffix = ' (scope: ${s.search_scope_root})'
-	} else {
-		hits = raw_hits.clone()
+		scope_suffix = ' (scope: ${scope})'
 	}
 	ms := sw.elapsed().milliseconds()
 	s.search_results = hits

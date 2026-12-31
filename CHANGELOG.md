@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
 ### Added
 - **Session restore:** ATLAS remembers open workspace tabs, the active mode, per-pane grid/list view modes, and recently visited folders across launches (`Ctrl+P` opens recent folders). Session state now saves on navigation/tab/mode changes and on exit.
 - **Theme accent presets:** switch the UI accent between `YELLOW`, `CYAN`, `RED`, and `GREEN` from the command palette (`Ctrl+K`); applies to highlights, focus borders, and active-row styling.
@@ -26,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restoring a saved session on `GRAPH` or `COMPARE` mode now initializes the graph context / comparison matrix at launch instead of showing an empty view.
 - Startup folders are kept in the Recent list instead of being overwritten by persisted history on launch.
 - Single-item `F5`/`F6` transfers now use the same conflict prompt as batch transfers, and resolving a conflict targets the original destination folder even if the other pane changed.
-- Config saves are now atomic (`MoveFileExW` replace), and WinINet requests fail cleanly when the HTTP status query fails.
+- Config saves are now atomic (`MoveFileExW` replace with cached function pointer), and WinINet requests fail cleanly when the HTTP status query fails.
+- Scoped Everything CLI searches now pass `-path` directly to `es.exe` so global hits outside the scope folder never crowd out matching files.
 
 ## [1.0.5] - 2026-12-31
 
@@ -113,7 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.2...v1.0.3

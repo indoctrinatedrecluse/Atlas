@@ -1,3 +1,4 @@
+@[has_globals]
 module fs
 
 import os
@@ -174,20 +175,26 @@ pub fn walk_dir_limited(dir string, max_items int) !([]FastDirItem, bool) {
 
 type FnMoveFileExW = fn (existing &u16, new_name &u16, flags u32) int
 
+__global g_move_file_init = false
+__global g_move_file_ex_w = voidptr(unsafe { nil })
+
 // replace_file_atomic renames tmp_path over dest_path in one Win32 call
 // (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), so a crash can never
 // leave a missing destination between delete and rename.
+// The kernel32 function pointer is resolved once to avoid repeated refcount bumps.
 pub fn replace_file_atomic(tmp_path string, dest_path string) bool {
 	$if windows {
-		k32 := C.LoadLibraryA(c'kernel32.dll')
-		if k32 == unsafe { nil } {
+		if !g_move_file_init {
+			g_move_file_init = true
+			k32 := C.LoadLibraryA(c'kernel32.dll')
+			if k32 != unsafe { nil } {
+				g_move_file_ex_w = C.GetProcAddress(k32, c'MoveFileExW')
+			}
+		}
+		if g_move_file_ex_w == unsafe { nil } {
 			return false
 		}
-		p := C.GetProcAddress(k32, c'MoveFileExW')
-		if p == unsafe { nil } {
-			return false
-		}
-		move_ex := unsafe { FnMoveFileExW(p) }
+		move_ex := unsafe { FnMoveFileExW(g_move_file_ex_w) }
 		return move_ex(tmp_path.to_wide(), dest_path.to_wide(), u32(0x1 | 0x8)) != 0
 	}
 	os.mv(tmp_path, dest_path) or { return false }
