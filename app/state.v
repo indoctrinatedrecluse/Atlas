@@ -140,7 +140,7 @@ pub struct AppState {
 pub mut:
 	provider         domain.FileSystemProvider
 	using_demo       bool = true
-	mode             domain.AppMode = .browser
+	mode             domain.AppMode = .spatial
 	active_pane      domain.PaneSide = .left
 	left             PaneState
 	right            PaneState
@@ -2249,6 +2249,7 @@ pub fn (mut s AppState) apply_persisted_config() {
 		}
 	}
 	match cfg.last_mode {
+		'browser' { s.set_mode(.browser) }
 		'spatial' { s.set_mode(.spatial) }
 		'graph' { s.set_mode(.graph) }
 		'search' { s.set_mode(.search) }

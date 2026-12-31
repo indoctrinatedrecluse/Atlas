@@ -18,16 +18,16 @@ pub fn (mut s AppState) push_toast_undo(msg string, color string) {
 // ── Selection Power Tools ────────────────────────────────────────────────
 
 pub fn (mut s AppState) invert_selection() {
-	pane := s.active_pane_ref()
-	mut next := map[string]bool{}
-	for e in pane.filtered {
-		if !s.selected_paths[e.path] {
-			next[e.path] = true
+	for e in s.active_visible_entries() {
+		if s.selected_paths[e.path] {
+			s.selected_paths.delete(e.path)
+		} else {
+			s.selected_paths[e.path] = true
 		}
 	}
-	s.selected_paths = next
-	s.status = 'Inverted selection: ${s.selected_paths.len} item(s).'
-	s.push_toast('${s.selected_paths.len} selected', 'cyan')
+	cnt := s.active_selected_count()
+	s.status = 'Inverted selection: ${cnt} item(s).'
+	s.push_toast('${cnt} selected', 'cyan')
 }
 
 pub fn (mut s AppState) select_same_ext() {
@@ -42,7 +42,7 @@ pub fn (mut s AppState) select_same_ext() {
 	}
 	target_ext := sel.extension.to_lower()
 	mut next := map[string]bool{}
-	for e in pane.filtered {
+	for e in s.active_visible_entries() {
 		if e.kind != .dir && e.extension.to_lower() == target_ext {
 			next[e.path] = true
 		}
@@ -65,9 +65,8 @@ pub fn (mut s AppState) apply_pattern_select(raw string) {
 	}
 	deselect := q.starts_with('-')
 	pat := if deselect || q.starts_with('+') { q[1..].trim_space() } else { q }
-	pane := s.active_pane_ref()
 	mut count := 0
-	for e in pane.filtered {
+	for e in s.active_visible_entries() {
 		if domain.glob_match(pat, e.name) {
 			if deselect {
 				s.selected_paths.delete(e.path)

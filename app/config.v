@@ -22,7 +22,7 @@ pub mut:
 	theme_accent     string = 'yellow'
 	left_view_grid   bool   = true
 	right_view_grid  bool   = true
-	last_mode        string = 'browser'
+	last_mode        string = 'spatial'
 	saved_tabs       []string // "left|right|title"
 	recent_dirs      []string
 	named_layouts    []string // "name|left|right|mode"

@@ -71,14 +71,54 @@ pub fn (mut s AppState) select_range_to(side domain.PaneSide, target_idx int) {
 }
 
 pub fn (mut s AppState) select_all_active() {
-	for e in s.active_pane_ref().filtered {
+	for e in s.active_visible_entries() {
 		s.selected_paths[e.path] = true
 	}
-	s.status = 'Selected all ${s.selected_paths.len} item(s).'
+	cnt := s.active_selected_count()
+	s.status = 'Selected all ${cnt} item(s).'
+	if s.mode == .spatial && cnt > 0 {
+		s.push_toast('Selected ${cnt} item(s)', 'cyan')
+	}
 }
 
 pub fn (mut s AppState) clear_selection() {
 	s.selected_paths = map[string]bool{}
+}
+
+pub fn (s &AppState) active_visible_entries() []domain.Entry {
+	if s.mode == .spatial {
+		return s.spatial_ranked_entries()
+	}
+	return s.active_pane_ref().filtered
+}
+
+pub fn (s &AppState) active_selected_count() int {
+	if s.selected_paths.len == 0 {
+		return 0
+	}
+	mut n := 0
+	for e in s.active_pane_ref().filtered {
+		if s.selected_paths[e.path] {
+			n++
+		}
+	}
+	return n
+}
+
+pub fn (mut s AppState) select_path_in_active_pane(path string) bool {
+	side := s.active_pane
+	mut idx := -1
+	for i, e in s.active_pane_ref().filtered {
+		if e.path == path {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	s.select_row(side, idx)
+	return true
 }
 
 pub fn (s &AppState) active_selected_entries() []domain.Entry {
@@ -97,6 +137,77 @@ pub fn (s &AppState) active_selected_entries() []domain.Entry {
 		}
 	}
 	return out
+}
+
+// move_spatial_selection steps through spatial_ranked_entries() (size-ranked & filtered),
+// syncing spatial_page, pane.selected_path, and Inspector preview.
+pub fn (mut s AppState) move_spatial_selection(delta int, page_size int) {
+	ranked := s.spatial_ranked_entries()
+	if ranked.len == 0 {
+		return
+	}
+	cur_path := s.active_pane_ref().selected_path
+	mut cur_idx := 0
+	mut found := false
+	for i, e in ranked {
+		if e.path == cur_path {
+			cur_idx = i
+			found = true
+			break
+		}
+	}
+	mut next := if found {
+		cur_idx + delta
+	} else if delta >= 999999 {
+		ranked.len - 1
+	} else {
+		0
+	}
+	if next < 0 {
+		next = 0
+	}
+	if next >= ranked.len {
+		next = ranked.len - 1
+	}
+	ps := if page_size > 0 { page_size } else { 1 }
+	s.spatial_page = next / ps
+	target := ranked[next]
+	s.select_path_in_active_pane(target.path)
+	s.status = 'Selected: ${target.name}'
+}
+
+// click_spatial_tile supports plain select, Ctrl toggle, and Shift range select in Spatial view.
+pub fn (mut s AppState) click_spatial_tile(idx int, ctrl bool, shift bool) {
+	ranked := s.spatial_ranked_entries()
+	if idx < 0 || idx >= ranked.len {
+		return
+	}
+	target := ranked[idx]
+	if ctrl {
+		s.toggle_select_path(target.path)
+		s.select_path_in_active_pane(target.path)
+		return
+	}
+	if shift {
+		cur_path := s.active_pane_ref().selected_path
+		mut anchor := idx
+		for i, e in ranked {
+			if e.path == cur_path {
+				anchor = i
+				break
+			}
+		}
+		lo := if anchor < idx { anchor } else { idx }
+		hi := if anchor > idx { anchor } else { idx }
+		for i := lo; i <= hi; i++ {
+			s.selected_paths[ranked[i].path] = true
+		}
+		s.select_path_in_active_pane(target.path)
+		s.status = 'Range selected ${s.selected_paths.len} item(s).'
+		return
+	}
+	s.clear_selection()
+	s.select_path_in_active_pane(target.path)
 }
 
 pub fn (mut s AppState) batch_enqueue_copy() {

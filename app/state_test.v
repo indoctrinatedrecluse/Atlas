@@ -105,3 +105,63 @@ fn test_spatial_filter_and_escalate() {
 	state.set_mode(.browser)
 	assert state.spatial_filter == ''
 }
+
+fn test_spatial_default_and_shortcuts() {
+	mut state := new_demo_state()
+	assert state.mode == .spatial
+
+	ranked := state.spatial_ranked_entries()
+	assert ranked.len >= 3
+
+	// Ctrl+A / invert respect Spatial's active inline filter.
+	state.spatial_filter = 'readme'
+	narrowed := state.spatial_ranked_entries()
+	assert narrowed.len > 0 && narrowed.len < ranked.len
+	state.select_all_active()
+	assert state.selected_count() == narrowed.len
+	state.invert_selection()
+	assert state.selected_count() == 0
+
+	// Clear filter and test arrow movement + page sync.
+	state.spatial_filter = ''
+	state.select_by_path(ranked[0].path)
+	state.move_spatial_selection(2, 2)
+	assert state.active_pane_ref().selected_path == ranked[2].path
+	assert state.spatial_page == 1
+
+	// Ctrl toggle and Shift range selection on Spatial tiles.
+	state.clear_selection()
+	state.click_spatial_tile(0, false, false)
+	state.click_spatial_tile(2, true, false)
+	assert state.selected_count() == 1
+	assert state.is_path_selected(ranked[2].path)
+	state.click_spatial_tile(0, false, true)
+	assert state.selected_count() == 3
+
+	// First arrow with nothing focused selects the first ranked item.
+	state.clear_selection()
+	state.active_pane = .left
+	state.left.selected_path = ''
+	state.move_spatial_selection(1, 2)
+	assert state.active_pane_ref().selected_path == ranked[0].path
+
+	// Selections hidden by the inline filter still drive operations and the header count.
+	state.clear_selection()
+	state.click_spatial_tile(0, true, false)
+	assert state.active_selected_count() == 1
+	state.spatial_filter = 'zzzz_no_match'
+	assert state.spatial_ranked_entries().len == 0
+	assert state.active_selected_entries().len == 1
+	assert state.active_selected_entries()[0].path == ranked[0].path
+	assert state.active_selected_count() == 1
+	state.spatial_filter = ''
+
+	// Selecting in Spatial keeps the active pane even when both panes show the same folder.
+	state.navigate(.right, state.left.path, true)
+	state.active_pane = .right
+	rranked := state.spatial_ranked_entries()
+	assert rranked.len == ranked.len
+	assert state.select_path_in_active_pane(rranked[0].path)
+	assert state.active_pane == .right
+	assert state.active_pane_ref().selected_path == rranked[0].path
+}

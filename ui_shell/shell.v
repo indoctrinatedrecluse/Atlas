@@ -2276,12 +2276,13 @@ fn handle_dynamic_event(mut state app.AppState, id string) {
 		idx := id[13..].int()
 		ranked := state.spatial_ranked_entries()
 		if idx >= 0 && idx < ranked.len {
-			target := ranked[idx]
-			if state.double_click {
-				state.select_by_path(target.path)
+			ctrl, shift := fs.click_modifiers()
+			if state.double_click && !ctrl && !shift {
+				state.clear_selection()
+				state.select_path_in_active_pane(ranked[idx].path)
 				state.activate_selected(state.active_pane)
 			} else {
-				state.select_by_path(target.path)
+				state.click_spatial_tile(idx, ctrl, shift)
 			}
 		}
 	} else if id.starts_with('graph_node_') {
@@ -2526,7 +2527,7 @@ fn active_pane_layout(state &app.AppState) (int, int) {
 	return rows, cols
 }
 
-fn clamp_next_spatial_page(mut state app.AppState) {
+fn spatial_grid_layout(state &app.AppState) (int, int, int) {
 	win := ui.bounds()
 	w := math.max(960.0, win.width)
 	h := math.max(640.0, win.height)
@@ -2534,10 +2535,15 @@ fn clamp_next_spatial_page(mut state app.AppState) {
 	insp_w := math.max(220.0, math.min(460.0, state.insp_w))
 	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
 	body_h := math.max(300.0, h - 50.0 - 30.0 - 15.0)
-	stage_h := math.max(140.0, body_h - 62.0 - 28.0 - 96.0 - 12.0)
+	filter_h := if state.spatial_filter.len > 0 { 32.0 } else { 0.0 }
+	stage_h := math.max(120.0, body_h - 62.0 - filter_h - 28.0 - 96.0 - 12.0)
 	cols := if center_w >= 820 { 4 } else { 3 }
 	rows := math.max(1, math.min(4, int(stage_h / 90.0)))
-	page_size := cols * rows
+	return cols, rows, cols * rows
+}
+
+fn clamp_next_spatial_page(mut state app.AppState) {
+	_, _, page_size := spatial_grid_layout(state)
 	total_n := state.spatial_ranked_entries().len
 	total_pages := math.max(1, (total_n + page_size - 1) / page_size)
 	if state.spatial_page + 1 < total_pages {
@@ -3435,7 +3441,7 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 					ui.consume_key()
 					matches := state.spatial_ranked_entries()
 					if matches.len > 0 {
-						state.select_by_path(matches[0].path)
+						state.select_path_in_active_pane(matches[0].path)
 						state.activate_selected(state.active_pane)
 					}
 					ui.refresh()
@@ -3464,9 +3470,13 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 	grid := state.active_pane_ref().view_mode == .grid
 	step := if grid { cols } else { 1 }
 	page_step := rows * step
+	sp_cols, _, sp_page_size := spatial_grid_layout(state)
 	match ev.code {
 		.left {
-			if grid {
+			if state.mode == .spatial {
+				ui.consume_key()
+				state.move_spatial_selection(-1, sp_page_size)
+			} else if grid {
 				ui.consume_key()
 				state.move_selection(-1, rows, cols)
 			} else {
@@ -3474,15 +3484,32 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			}
 		}
 		.right {
-			if grid {
+			if state.mode == .spatial {
+				ui.consume_key()
+				state.move_spatial_selection(1, sp_page_size)
+			} else if grid {
 				ui.consume_key()
 				state.move_selection(1, rows, cols)
 			} else {
 				return
 			}
 		}
-		.up { ui.consume_key(); state.move_selection(-step, rows, cols) }
-		.down { ui.consume_key(); state.move_selection(step, rows, cols) }
+		.up {
+			ui.consume_key()
+			if state.mode == .spatial {
+				state.move_spatial_selection(-sp_cols, sp_page_size)
+			} else {
+				state.move_selection(-step, rows, cols)
+			}
+		}
+		.down {
+			ui.consume_key()
+			if state.mode == .spatial {
+				state.move_spatial_selection(sp_cols, sp_page_size)
+			} else {
+				state.move_selection(step, rows, cols)
+			}
+		}
 		.page_up {
 			ui.consume_key()
 			if state.mode == .spatial {
@@ -3519,23 +3546,26 @@ pub fn handle_key_event(mut state app.AppState, ev ui.KeyEvent) {
 			ui.consume_key()
 			if state.mode == .browser || state.mode == .spatial {
 				if sel := state.active_pane_ref().selected_entry() {
+					state.toggle_select_path(sel.path)
 					if sel.kind == .dir {
 						state.calc_selected_dir_size()
-					} else {
-						state.toggle_select_path(sel.path)
 					}
 				}
 			}
 		}
 		.home {
 			ui.consume_key()
-			if state.mode == .browser || state.mode == .spatial {
+			if state.mode == .spatial {
+				state.move_spatial_selection(-999999, sp_page_size)
+			} else if state.mode == .browser {
 				state.move_selection(-999999, rows, cols)
 			}
 		}
 		.end {
 			ui.consume_key()
-			if state.mode == .browser || state.mode == .spatial {
+			if state.mode == .spatial {
+				state.move_spatial_selection(999999, sp_page_size)
+			} else if state.mode == .browser {
 				state.move_selection(999999, rows, cols)
 			}
 		}

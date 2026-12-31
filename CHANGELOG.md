@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2027-01-01
+
+### Changed
+- **Spatial is now the default startup tab:** fresh launches open directly into `SPATIAL` (while previously saved `BROWSER` sessions still restore cleanly).
+
+### Added
+- **Full keyboard & multi-select support in `SPATIAL`:** `Ctrl+A`, `Ctrl+I`, `Shift+E`, `Ctrl+C`/`X`/`V`, `Del`, `Backspace` (clears inline filter first, then navigates up), `Space` (toggle select + calculate folder size on dirs), `Arrow` / `Home` / `End` navigation synced to size-ranked pagination, and `Ctrl`/`Shift`+click tile selection.
+- **Spatial multi-select visuals:** selected cards glow cyan with a corner `[x]` badge (only rendered when checked) and a `· N SEL` indicator in the header; pager hint updated to show `Ctrl+A/X/C/V · Del · type to filter`.
+
+### Fixed
+- `select_path_in_active_pane()` keeps the active pane focused when both panes show the same folder.
+- `active_selected_count()`, `select_all_active()`, and `invert_selection()` now stay symmetric and report consistent counts matching the active pane badge.
+- `move_spatial_selection()` now lands cleanly on the first/last item when pressing arrows/End with nothing focused.
+
 ## [1.2.0] - 2027-01-01
 
 ### Added
@@ -141,7 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.4...v1.0.5

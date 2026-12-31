@@ -24,10 +24,12 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 		}
 	}
 
+	sel_count := state.active_selected_count()
+	sel_badge := if sel_count > 0 { ' · ${sel_count} SEL' } else { '' }
 	status_lbl := if state.scanning_active {
-		'SCANNING...'
+		'SCANNING...${sel_badge}'
 	} else {
-		'${ranked.len} ITEMS · ${domain.format_bytes(total_bytes)}'
+		'${ranked.len} ITEMS · ${domain.format_bytes(total_bytes)}${sel_badge}'
 	}
 
 	sp_narrow := bounds.width < 560.0
@@ -110,7 +112,9 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 		cx := pad + f64(col) * (card_w + gap)
 		cy := stage_y + f64(row) * (card_h + gap)
 		sel := e.path == pane.selected_path
-		accent := if sel { p.yellow } else { p.entry_color(e) }
+		checked := state.selected_paths[e.path]
+		accent := if checked { p.cyan } else if sel { p.yellow } else { p.entry_color(e) }
+		card_bg := if checked { p.cyan_dim } else if sel { p.yellow_dim } else { tile_color(e, p) }
 		scanned, truncated := state.is_dir_scanned(e.path)
 		pct := if total_bytes > 0 { int(math.round(f64(e.size) / f64(total_bytes) * 100.0)) } else { 0 }
 		bar_ratio := if max_bytes > 0 && e.size > 0 {
@@ -140,40 +144,47 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 			domain.kind_badge(e)
 		}
 
+		mut tile_kids := [
+			ui.view('sp_c_top_${gi}', ui.rect(0, 0, card_w, 2), box_flat(accent, 1), []ui.Element{}),
+			entry_icon('sp_c_ic_${gi}', e, ui.rect(10, 10, 16, 16), accent),
+		]
+		if checked {
+			tile_kids << ui.view('sp_c_chk_${gi}', ui.rect(30, 11, 14, 14), box_flat(p.cyan, 2), [
+				ui.label('sp_c_cx_${gi}', 'x', ui.rect(0, 0, 14, 14), ui.TextStyle{ color: p.on_accent, size: 8, font_family: mono_font, bold: true, align: .center }),
+			])
+		}
+		tile_kids << ui.label('sp_c_pct_${gi}', if total_bytes > 0 && e.size > 0 { '${pct}%' } else { '' }, ui.rect(card_w - 46, 10, 36, 15), ui.TextStyle{
+			color:       accent
+			size:        9
+			font_family: mono_font
+			bold:        true
+			align:       .right
+		})
+		tile_kids << ui.label('sp_c_nm_${gi}', text_trunc(e.name, 18), ui.rect(10, 31, card_w - 20, 18), ui.TextStyle{
+			color: if checked { p.cyan } else if sel { p.yellow } else { p.ink }
+			size:  11
+			bold:  true
+		})
+		tile_kids << ui.label('sp_c_sz_${gi}', '${sz_txt} · ${sub_txt}', ui.rect(10, 50, card_w - 20, 14), ui.TextStyle{
+			color:       p.ink_muted
+			size:        8
+			font_family: mono_font
+		})
+		tile_kids << ui.view('sp_c_tr_${gi}', ui.rect(10, card_h - 14, card_w - 20, 5), box_flat(p.bg_root, 2), [
+			ui.view('sp_c_fl_${gi}', ui.rect(0, 0, math.max(3.0, (card_w - 20.0) * bar_ratio), 5), box_flat(accent, 2), []ui.Element{}),
+		])
+
 		kids << ui.button_view('spatial_tile_${gi}', ui.rect(cx, cy, card_w, card_h), ui.BoxStyle{
-			bg:            if sel { p.yellow_dim } else { tile_color(e, p) }
+			bg:            card_bg
 			radius:        6
 			opacity:       if p.effects { 0.80 } else { 1.0 }
 			border_color:  accent
-			border_left:   if sel { 2.0 } else { 1.2 }
-			border_top:    if sel { 2.0 } else { 1.2 }
-			border_right:  if sel { 2.0 } else { 1.2 }
-			border_bottom: if sel { 2.0 } else { 1.2 }
-			shadow:        if p.effects && sel { ui.BoxShadow{ color: p.yellow, opacity: 0.30, blur: 12.0 } } else { ui.BoxShadow{} }
-		}, [
-			ui.view('sp_c_top_${gi}', ui.rect(0, 0, card_w, 2), box_flat(accent, 1), []ui.Element{}),
-			entry_icon('sp_c_ic_${gi}', e, ui.rect(10, 10, 16, 16), accent),
-			ui.label('sp_c_pct_${gi}', if total_bytes > 0 && e.size > 0 { '${pct}%' } else { '' }, ui.rect(card_w - 46, 10, 36, 15), ui.TextStyle{
-				color:       accent
-				size:        9
-				font_family: mono_font
-				bold:        true
-				align:       .right
-			}),
-			ui.label('sp_c_nm_${gi}', text_trunc(e.name, 18), ui.rect(10, 31, card_w - 20, 18), ui.TextStyle{
-				color: if sel { p.yellow } else { p.ink }
-				size:  11
-				bold:  true
-			}),
-			ui.label('sp_c_sz_${gi}', '${sz_txt} · ${sub_txt}', ui.rect(10, 50, card_w - 20, 14), ui.TextStyle{
-				color:       p.ink_muted
-				size:        8
-				font_family: mono_font
-			}),
-			ui.view('sp_c_tr_${gi}', ui.rect(10, card_h - 14, card_w - 20, 5), box_flat(p.bg_root, 2), [
-				ui.view('sp_c_fl_${gi}', ui.rect(0, 0, math.max(3.0, (card_w - 20.0) * bar_ratio), 5), box_flat(accent, 2), []ui.Element{}),
-			]),
-		])
+			border_left:   if checked || sel { 2.0 } else { 1.2 }
+			border_top:    if checked || sel { 2.0 } else { 1.2 }
+			border_right:  if checked || sel { 2.0 } else { 1.2 }
+			border_bottom: if checked || sel { 2.0 } else { 1.2 }
+			shadow:        if p.effects && (checked || sel) { ui.BoxShadow{ color: accent, opacity: 0.32, blur: 12.0 } } else { ui.BoxShadow{} }
+		}, tile_kids)
 	}
 
 	if ranked.len == 0 {
@@ -246,7 +257,7 @@ pub fn build_spatial_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.Ele
 			bold:        true
 			align:       .center
 		}),
-		ui.label('sp_page_lbl', 'PAGE ${cur_page + 1} / ${total_pages}  ·  ${shown_range}' + if bounds.width >= 560.0 { '  (type to filter · PgUp/PgDn)' } else { '' }, ui.rect(84, 3, math.max(120.0, bounds.width - 194), 16), ui.TextStyle{
+		ui.label('sp_page_lbl', 'PAGE ${cur_page + 1} / ${total_pages}  ·  ${shown_range}' + if bounds.width >= 680.0 { '  (Ctrl+A/X/C/V · Del · type to filter)' } else if bounds.width >= 560.0 { '  (type to filter · PgUp/PgDn)' } else { '' }, ui.rect(84, 3, math.max(120.0, bounds.width - 194), 16), ui.TextStyle{
 			color:       if total_pages > 1 { p.yellow } else { p.ink_dim }
 			size:        9
 			font_family: mono_font
