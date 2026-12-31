@@ -53,6 +53,7 @@ pub fn search_everything(status EverythingStatus, query string, limit int) ![]do
 	}
 	max_n := if limit > 0 { limit } else { 80 }
 	mut p := os.new_process(status.exe_path)
+	p.create_no_window = true
 	p.set_args(['-n', max_n.str(), q])
 	p.set_redirect_stdio()
 	p.run()

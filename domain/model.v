@@ -248,6 +248,7 @@ pub mut:
 	files        int
 	insertions   int
 	deletions    int
+	stats_loaded bool
 }
 
 pub struct GitStatusEntry {

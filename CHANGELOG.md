@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-31
+
+### Changed
+- **Git Matrix opens instantly:** the initial git scan now runs `status`, `log`, `branch`, `remote` and `rev-parse` concurrently and no longer blocks on `git log --shortstat` (which stalled first paint for seconds on repositories with large initial commits); branch, working-tree and commit-timeline metadata appear right away.
+- Per-commit `files / +insertions / -deletions` shortstats are now lazy-loaded in the background for the visible timeline page only and merged into the view as they arrive; paging (`< PREV` / `NEXT >`, PgUp/PgDn) fetches stats for each newly visible page on demand.
+
+### Fixed
+- **No more console window flashes:** every background process ATLAS launches (git, tar, rclone, Everything CLI, plugin host, registry query, update manifest/release-notes `curl` calls, and Explorer / "Open With" / VS Code / URL handlers) now spawns with `CREATE_NO_WINDOW`; only the user-facing installer and terminal launches remain visible.
+
 ## [1.0.2] - 2026-12-30
 
 ### Added
@@ -67,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/indoctrinatedrecluse/Atlas/releases/tag/v1.0.0

@@ -8,7 +8,7 @@ import app
 import fs
 
 // build_shell constructs the root ATLAS window element tree.
-pub fn build_shell(state &app.AppState) ui.Element {
+pub fn build_shell(mut state app.AppState) ui.Element {
 	win := ui.bounds()
 	w := math.max(960.0, win.width)
 	h := math.max(640.0, win.height)
@@ -23,6 +23,9 @@ pub fn build_shell(state &app.AppState) ui.Element {
 	center_x := side_w + 14.0
 	center_w := math.max(400.0, w - side_w - insp_w - 28.0)
 
+	if state.mode == .graph && state.graph_view == 'git' {
+		ensure_git_stats_visible(mut state, center_w, body_h)
+	}
 	center_rect := ui.rect(center_x, body_y, center_w, body_h)
 	center_view := match state.mode {
 		.browser { build_browser_mode(state, center_rect, p) }
@@ -2275,6 +2278,22 @@ fn clamp_next_git_commit_page(mut state app.AppState) {
 	if state.git_commit_page + 1 < total_pages {
 		state.git_commit_page++
 	}
+}
+
+// ensure_git_stats_visible requests shortstat for the timeline page currently on screen.
+fn ensure_git_stats_visible(mut state app.AppState, center_w f64, body_h f64) {
+	snap := state.git_snapshot
+	if !snap.available || snap.commits.len == 0 {
+		return
+	}
+	mut rows := git_commit_rows(body_h)
+	if center_w < 640.0 {
+		content_h := math.max(120.0, body_h - 104.0)
+		rows = math.max(1, int((content_h * 0.46 - 62.0) / 48.0))
+	}
+	max_page := (snap.commits.len - 1) / rows
+	page := math.min(math.max(0, state.git_commit_page), max_page)
+	state.request_git_stats(page * rows, rows)
 }
 
 fn sync_git_commit_page(mut state app.AppState) {

@@ -20,6 +20,7 @@ pub fn probe_rclone() RcloneStatus {
 		}
 	}
 	mut proc := os.new_process(bin)
+	proc.create_no_window = true
 	proc.set_args(['listremotes'])
 	proc.set_redirect_stdio()
 	proc.run()

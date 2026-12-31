@@ -4,7 +4,7 @@ import json2
 import os
 import fs
 
-pub const app_version = '1.0.2'
+pub const app_version = '1.0.3'
 
 pub struct UpdateManifest {
 pub:
@@ -90,6 +90,7 @@ pub fn detect_install_dir() (bool, string) {
 fn query_reg_value(key string, value_name string) ?string {
 	reg_bin := os.find_abs_path_of_executable('reg') or { return none }
 	mut p := os.new_process(reg_bin)
+	p.create_no_window = true
 	p.set_args(['query', key, '/v', value_name])
 	p.set_redirect_stdio()
 	p.run()
@@ -134,6 +135,7 @@ pub fn check_for_update(repo_slug string) UpdateCheckResult {
 	}
 	url := 'https://github.com/${slug}/releases/latest/download/version.json'
 	mut p := os.new_process(curl_bin)
+	p.create_no_window = true
 	p.set_args(['-fsSL', '--max-time', '10', url])
 	p.set_redirect_stdio()
 	p.run()
@@ -200,6 +202,7 @@ pub fn download_and_verify_update(res UpdateCheckResult) !string {
 	ext := if res.installed_mode { 'setup.exe' } else { 'portable.zip' }
 	dest := os.join_path(os.temp_dir(), 'ATLAS-${res.manifest.version}-windows-x64-${ext}')
 	mut p := os.new_process(curl_bin)
+	p.create_no_window = true
 	p.set_args(['-fsSL', '-o', dest, url])
 	p.set_redirect_stdio()
 	p.run()
@@ -227,6 +230,7 @@ fn fetch_release_notes_fallback(curl_bin string, slug string, tag string) ?strin
 	}
 	url := 'https://api.github.com/repos/${slug}/releases/tags/${tag}'
 	mut p := os.new_process(curl_bin)
+	p.create_no_window = true
 	p.set_args(['-fsSL', '--max-time', '6', '-H', 'Accept: application/vnd.github+json', url])
 	p.set_redirect_stdio()
 	p.run()

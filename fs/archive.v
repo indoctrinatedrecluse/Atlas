@@ -37,6 +37,7 @@ pub fn list_archive_dir(archive_path string, inner_prefix string, max_entries in
 	}
 	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	mut proc := os.new_process(tar_bin)
+	proc.create_no_window = true
 	proc.set_args(['-tf', archive_path])
 	proc.set_redirect_stdio()
 	proc.run()
@@ -99,6 +100,7 @@ pub fn extract_archive(archive_path string, dst_dir string) ! {
 	}
 	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	mut proc := os.new_process(tar_bin)
+	proc.create_no_window = true
 	proc.set_args(['-xf', archive_path, '-C', dst_dir])
 	proc.set_redirect_stdio()
 	proc.run()
@@ -122,6 +124,7 @@ pub fn create_zip_archive(base_dir string, rel_names []string, out_zip string) !
 		args << n
 	}
 	mut proc := os.new_process(tar_bin)
+	proc.create_no_window = true
 	proc.set_args(args)
 	proc.set_redirect_stdio()
 	proc.run()

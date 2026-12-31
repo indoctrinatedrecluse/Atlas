@@ -12,6 +12,7 @@ pub fn open_default_app(path string) !string {
 			return error('explorer.exe not found')
 		}
 		mut p := os.new_process(exp)
+		p.create_no_window = true
 		p.set_args([path.replace('/', '\\')])
 		p.run()
 		return 'Opened ${os.file_name(path)}'
@@ -30,6 +31,7 @@ pub fn open_with_dialog(path string) !string {
 			return error('rundll32.exe not found')
 		}
 		mut p := os.new_process(rdll)
+		p.create_no_window = true
 		p.set_args(['shell32.dll,OpenAs_RunDLL', path.replace('/', '\\')])
 		p.run()
 		return 'Opened "Open With..." for ${os.file_name(path)}'
@@ -48,6 +50,7 @@ pub fn reveal_in_explorer(path string) !string {
 			return error('explorer.exe not found')
 		}
 		mut p := os.new_process(exp)
+		p.create_no_window = true
 		p.set_args(['/select,${path.replace('/', '\\')}'])
 		p.run()
 		return 'Revealed ${os.file_name(path)} in Explorer'
@@ -62,6 +65,7 @@ pub fn open_in_vscode(path string) !string {
 		return error('VS Code (`code`) not found on PATH')
 	}
 	mut p := os.new_process(code_bin)
+	p.create_no_window = true
 	p.set_args([path.replace('/', '\\')])
 	p.run()
 	return 'Opened ${os.file_name(path)} in VS Code'
@@ -77,6 +81,7 @@ pub fn open_external_url(url string) !string {
 			return error('rundll32.exe not found')
 		}
 		mut p := os.new_process(rdll)
+		p.create_no_window = true
 		p.set_args(['url.dll,FileProtocolHandler', url])
 		p.run()
 		return 'Opened ${url}'

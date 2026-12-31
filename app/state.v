@@ -172,6 +172,10 @@ pub mut:
 	git_pending_snap domain.GitSnapshot
 	git_pending_files []domain.GitCommitFile
 	git_pending_sel_commit string
+	git_stats_inflight string
+	git_stats_pending_ready bool
+	git_stats_pending_req int
+	git_stats_pending map[string]fs.GitStat
 	pending_delete_paths []string
 	search_sel       int = -1
 	compare_selected int = -1
@@ -886,6 +890,62 @@ pub fn (mut s AppState) reset_git_context() {
 	s.git_commit_page = 0
 	s.git_status_page = 0
 	s.git_selected_status = -1
+	s.scan_mu.lock()
+	s.git_stats_inflight = ''
+	s.git_stats_pending_ready = false
+	s.git_stats_pending = map[string]fs.GitStat{}
+	s.scan_mu.unlock()
+}
+
+// request_git_stats lazily fetches shortstat counts for the visible commit slice.
+pub fn (mut s AppState) request_git_stats(start int, count int) {
+	if s.using_demo || !s.git_snapshot.available || s.git_snapshot.repo_root.len == 0 || count <= 0 {
+		return
+	}
+	commits := s.git_snapshot.commits
+	if commits.len == 0 {
+		return
+	}
+	lo := if start > 0 { start } else { 0 }
+	if lo >= commits.len {
+		return
+	}
+	hi := math.min(commits.len, lo + count)
+	mut missing := false
+	for i in lo .. hi {
+		if !commits[i].stats_loaded {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		return
+	}
+	root := s.git_snapshot.repo_root
+	key := '${root}|${lo}|${hi}'
+	s.scan_mu.lock()
+	if s.git_stats_inflight == key {
+		s.scan_mu.unlock()
+		return
+	}
+	s.git_stats_inflight = key
+	req := s.git_req_id
+	s.scan_mu.unlock()
+	spawn fn (mut st AppState, my_req int, my_key string, my_root string, my_skip int, my_count int) {
+		stats := fs.load_git_commit_stats(my_root, my_skip, my_count)
+		st.scan_mu.lock()
+		if my_req == st.git_req_id {
+			for k, v in stats {
+				st.git_stats_pending[k] = v
+			}
+			st.git_stats_pending_req = my_req
+			st.git_stats_pending_ready = st.git_stats_pending.len > 0
+		}
+		if st.git_stats_inflight == my_key {
+			st.git_stats_inflight = ''
+		}
+		st.scan_mu.unlock()
+	}(mut s, req, key, root, lo, hi - lo)
 }
 
 pub fn (mut s AppState) refresh_graph_context() {
@@ -1661,6 +1721,14 @@ pub fn (mut s AppState) tick() bool {
 		s.git_pending_ready = false
 		s.git_pending_files = []domain.GitCommitFile{}
 		s.git_loading = false
+		s.git_stats_inflight = ''
+	}
+	got_git_stats := s.git_stats_pending_ready && s.git_stats_pending_req == s.git_req_id
+	mut git_stats_batch := map[string]fs.GitStat{}
+	if got_git_stats {
+		git_stats_batch = s.git_stats_pending.clone()
+		s.git_stats_pending_ready = false
+		s.git_stats_pending = map[string]fs.GitStat{}
 	}
 	s.scan_mu.unlock()
 	if got_git {
@@ -1678,6 +1746,24 @@ pub fn (mut s AppState) tick() bool {
 			}
 		}
 		changed = true
+	}
+	if got_git_stats && git_stats_batch.len > 0 && s.git_snapshot.available {
+		mut commits := s.git_snapshot.commits.clone()
+		mut applied := false
+		for i in 0 .. commits.len {
+			st := git_stats_batch[commits[i].hash] or { continue }
+			mut c := commits[i]
+			c.files = st.files
+			c.insertions = st.insertions
+			c.deletions = st.deletions
+			c.stats_loaded = true
+			commits[i] = c
+			applied = true
+		}
+		if applied {
+			s.git_snapshot.commits = commits
+			changed = true
+		}
 	}
 	if s.engine.consume_dirty_ui() {
 		s.reload_both()

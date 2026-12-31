@@ -148,6 +148,7 @@ pub fn run_report_plugin(pl domain.PluginManifest, target_path string) PluginRep
 		}
 	}
 	mut proc := os.new_process(pl.entrypoint_path)
+	proc.create_no_window = true
 	proc.set_args([])
 	proc.set_work_folder(os.dir(pl.entrypoint_path))
 	proc.set_redirect_stdio()
