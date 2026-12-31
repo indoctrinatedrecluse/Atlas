@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-31
+
+### Added
+- **Spatial inline type-to-filter HUD (`SPATIAL` tab only):** start typing letters, digits, `.`, `-`, or `_` to narrow visible Spatial cards live inside a neon `FILTER: <query>_` bar with match count, `Backspace` editing, `Esc` clear, `Enter` open first match, and `Space` support while filtering (ignored on all other tabs and during shortcuts/modals/menus).
+- **One-key escalation to recursive scoped `SEARCH`:** press `Tab` (or click `TAB -> RECURSIVE SEARCH`) while filtering in `SPATIAL` to jump into `SEARCH` with `global_search_input` auto-focused and the current Spatial folder locked as a recursive target root, displayed as a removable `SCOPE: <folder> (rec) ×` pill compatible with all facet filters.
+
 ## [1.0.4] - 2026-12-31
 
 ### Changed
@@ -86,7 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.4...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.5...HEAD
+[1.0.5]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.1...v1.0.2
