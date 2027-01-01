@@ -271,14 +271,31 @@ fn source_metadata_changed(e JournalEntry) bool {
 	return false
 }
 
+struct RecoverySessionState {
+mut:
+	persist_failed bool
+}
+
+fn persist_diagnostic(path string, j TransferJournal, mut rep ResumeReport, mut st RecoverySessionState, ctx string, writer fn (string, TransferJournal) !) {
+	writer(path, j) or {
+		st.persist_failed = true
+		rep.errors << 'journal diagnostic write failed (${ctx}): ${err.msg()}'
+	}
+}
+
 // resume_journal finishes any interrupted transfer entries recorded on disk:
 // - `copy`: prefix-SHA-verified byte-offset resume via `.atlas_part` (source metadata validated)
 // - `move`: never removes source until destination SHA-256 matches current source
 // - `copy_dir` / `move_dir`: staged manifest-verified directory copy / move
 // - `zip`: restarts into a fresh staged archive (standard ZIP cannot append safely)
 // - `unzip`: validates & extracts via staging dir using `extract_archive_safe`
-// Journal persistence failures stop recovery before the next destructive step.
+// Journal persistence failures stop recovery before the next destructive step and prevent
+// deleting the journal file on completion.
 pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeReport {
+	return resume_journal_with_writer(path, on_progress, persist_journal)
+}
+
+fn resume_journal_with_writer(path string, on_progress fn (int, int, string), writer fn (string, TransferJournal) !) ResumeReport {
 	mut rep := ResumeReport{}
 	if !acquire_journal_session(path) {
 		rep.failed = 1
@@ -299,24 +316,27 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 	if total == 0 {
 		return rep
 	}
+	mut session_state := RecoverySessionState{}
 	for i := 0; i < j.entries.len; i++ {
 		mut e := j.entries[i]
 		if e.status == 'done' {
 			rep.skipped++
 			continue
 		}
+		mut last_persisted := j.entries[i]
 		prev_status := e.status
 		on_progress(i + 1, total, '${e.kind.to_upper()} ${os.file_name(e.dst_path)}')
 		e.status = 'in_progress'
 		e.updated_at = time.now().unix()
 		j.entries[i] = e
-		persist_journal(path, j) or {
-			e.status = prev_status
-			j.entries[i] = e
+		writer(path, j) or {
+			j.entries[i] = last_persisted
+			session_state.persist_failed = true
 			rep.failed++
 			rep.errors << 'journal write failed before resuming ${e.kind} ${e.dst_path}: ${err.msg()}'
 			continue
 		}
+		last_persisted = e
 		mut entry_done := false
 		match e.kind {
 			'copy' {
@@ -338,7 +358,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 						rep.failed++
 						rep.errors << e.error_msg
 						j.entries[i] = e
-						persist_journal(path, j) or {}
+						persist_diagnostic(path, j, mut rep, mut session_state, 'copy failure ${e.dst_path}', writer)
 						continue
 					}
 					e.src_sha256 = hash
@@ -365,7 +385,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 						rep.failed++
 						rep.errors << e.error_msg
 						j.entries[i] = e
-						persist_journal(path, j) or {}
+						persist_diagnostic(path, j, mut rep, mut session_state, 'copy_dir failure ${e.dst_path}', writer)
 						continue
 					}
 					e.manifest = drep.manifest.clone()
@@ -390,7 +410,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 									e.status = 'copy_verified'
 									e.error_msg = 'verified copy exists; source delete failed: ${err.msg()}'
 									j.entries[i] = e
-									persist_journal(path, j) or {}
+									persist_diagnostic(path, j, mut rep, mut session_state, 'move source delete failure ${e.src_path}', writer)
 									rep.failed++
 									rep.errors << e.error_msg
 									continue
@@ -422,7 +442,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 						rep.failed++
 						rep.errors << e.error_msg
 						j.entries[i] = e
-						persist_journal(path, j) or {}
+						persist_diagnostic(path, j, mut rep, mut session_state, 'move copy failure ${e.dst_path}', writer)
 						continue
 					}
 					src_confirm := fs.file_sha256(e.src_path) or { '' }
@@ -433,24 +453,26 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 						e.status = 'copy_verified'
 						e.error_msg = 'source changed during move copy; destination kept, source not removed'
 						j.entries[i] = e
-						persist_journal(path, j) or {}
+						persist_diagnostic(path, j, mut rep, mut session_state, 'move source changed ${e.src_path}', writer)
 						rep.failed++
 						rep.errors << e.error_msg
 						continue
 					}
 					e.status = 'copy_verified'
 					j.entries[i] = e
-					persist_journal(path, j) or {
+					writer(path, j) or {
+						j.entries[i] = last_persisted
+						session_state.persist_failed = true
 						e.error_msg = 'journal write failed before source removal: ${err.msg()}'
-						j.entries[i] = e
 						rep.failed++
 						rep.errors << e.error_msg
 						continue
 					}
+					last_persisted = e
 					os.rm(e.src_path) or {
 						e.error_msg = 'copied & verified; source removal failed: ${err.msg()}'
 						j.entries[i] = e
-						persist_journal(path, j) or {}
+						persist_diagnostic(path, j, mut rep, mut session_state, 'move source removal failure ${e.src_path}', writer)
 						rep.failed++
 						rep.errors << e.error_msg
 						continue
@@ -508,20 +530,22 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 						rep.failed++
 						rep.errors << e.error_msg
 						j.entries[i] = e
-						persist_journal(path, j) or {}
+						persist_diagnostic(path, j, mut rep, mut session_state, 'move_dir copy failure ${e.dst_path}', writer)
 						continue
 					}
 					manifest = drep.manifest.clone()
 					e.manifest = manifest.clone()
 					e.status = 'copy_verified'
 					j.entries[i] = e
-					persist_journal(path, j) or {
+					writer(path, j) or {
+						j.entries[i] = last_persisted
+						session_state.persist_failed = true
 						e.error_msg = 'journal write failed before source removal: ${err.msg()}'
-						j.entries[i] = e
 						rep.failed++
 						rep.errors << e.error_msg
 						continue
 					}
+					last_persisted = e
 					verified = true
 				}
 				if !verified {
@@ -540,7 +564,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 							e.status = 'copy_verified'
 							e.error_msg = 'source directory changed after verification; refusing to remove source'
 							j.entries[i] = e
-							persist_journal(path, j) or {}
+							persist_diagnostic(path, j, mut rep, mut session_state, 'move_dir source changed ${e.src_path}', writer)
 							rep.failed++
 							rep.errors << e.error_msg
 							continue
@@ -549,7 +573,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 							e.status = 'copy_verified'
 							e.error_msg = 'verified directory copy exists; source delete failed: ${err.msg()}'
 							j.entries[i] = e
-							persist_journal(path, j) or {}
+							persist_diagnostic(path, j, mut rep, mut session_state, 'move_dir source delete failure ${e.src_path}', writer)
 							rep.failed++
 							rep.errors << e.error_msg
 							continue
@@ -568,7 +592,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 					rep.failed++
 					rep.errors << e.error_msg
 					j.entries[i] = e
-					persist_journal(path, j) or {}
+					persist_diagnostic(path, j, mut rep, mut session_state, 'zip failure ${e.dst_path}', writer)
 					continue
 				}
 				e.status = 'done'
@@ -582,7 +606,7 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 					rep.failed++
 					rep.errors << e.error_msg
 					j.entries[i] = e
-					persist_journal(path, j) or {}
+					persist_diagnostic(path, j, mut rep, mut session_state, 'unzip failure ${e.dst_path}', writer)
 					continue
 				}
 				e.status = 'done'
@@ -598,7 +622,9 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 		}
 		e.updated_at = time.now().unix()
 		j.entries[i] = e
-		persist_journal(path, j) or {
+		writer(path, j) or {
+			j.entries[i] = last_persisted
+			session_state.persist_failed = true
 			rep.failed++
 			rep.errors << 'journal write failed after ${e.kind} ${e.dst_path}: ${err.msg()}'
 			continue
@@ -614,9 +640,10 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 			break
 		}
 	}
-	if all_done && os.exists(path) {
+	if all_done && !session_state.persist_failed && os.exists(path) {
 		journal_mu.lock()
 		os.rm(path) or {
+			rep.failed++
 			rep.errors << 'failed to remove completed journal: ${err.msg()}'
 		}
 		journal_mu.unlock()

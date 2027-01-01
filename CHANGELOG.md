@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2027-01-01
+
+### Fixed
+- **Prevent premature journal deletion on failed final write (`ops/journal.v`):** `resume_journal()` now tracks `session_persist_failed` and reverts `j.entries[i]` to its last successfully persisted state whenever a journal write fails. The on-disk journal is only removed when every entry is `'done'`, no persistence error occurred during recovery, and the removal itself succeeds (otherwise reported in `ResumeReport.failed` and `errors`).
+- **Centralized diagnostic write errors:** replaced swallowed `persist_journal(path, j) or {}` calls in recovery error branches with `persist_diagnostic()`, ensuring failed status writes are recorded in `ResumeReport.errors` and prevent journal deletion.
+- Added fault-injection regression tests covering failed final `'done'` journal persistence and failed `'copy_verified'` persistence immediately before destructive `move` source deletion.
+
 ## [1.3.1] - 2027-01-01
 
 ### Fixed
@@ -195,7 +202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.0...v1.2.1

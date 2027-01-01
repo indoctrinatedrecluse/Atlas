@@ -600,3 +600,75 @@ fn test_journal_source_identity_changed_invalidates_part_and_verifies_move() {
 	assert os.read_file(dst_m)! == 'NEW-MOVE-CONTENT'
 	assert !os.exists(jpath2)
 }
+
+fn test_resume_journal_keeps_file_when_final_done_write_fails() {
+	dir := os.join_path(os.temp_dir(), 'atlas_journal_final_fail_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	jpath := os.join_path(dir, 'journal.json')
+	src := os.join_path(dir, 'src.txt')
+	dst := os.join_path(dir, 'dst.txt')
+	os.write_file(src, 'durable-copy-data')!
+	mut entries := [
+		JournalEntry{
+			kind:     'copy'
+			src_path: src
+			dst_path: dst
+		},
+	]
+	record_transfer_batch(jpath, mut entries)!
+
+	fail_final_done := fn (p string, j TransferJournal) ! {
+		if j.entries.len > 0 && j.entries[0].status == 'done' {
+			return error('injected final done persist failure')
+		}
+		persist_journal(p, j)!
+	}
+	rep := resume_journal_with_writer(jpath, fn (_ int, _ int, _ string) {}, fail_final_done)
+	assert rep.failed == 1
+	assert rep.completed == 0
+	assert rep.errors.any(it.contains('injected final done persist failure'))
+	// Crucial P1 invariant: journal MUST remain on disk with the last persisted state ('in_progress').
+	assert os.exists(jpath)
+	persisted := load_journal_checked(jpath)!
+	assert persisted.entries.len == 1
+	assert persisted.entries[0].status == 'in_progress'
+	assert os.read_file(dst)! == 'durable-copy-data'
+}
+
+fn test_resume_journal_pre_destructive_move_write_failure_keeps_source() {
+	dir := os.join_path(os.temp_dir(), 'atlas_journal_move_gate_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	jpath := os.join_path(dir, 'journal.json')
+	src := os.join_path(dir, 'src.txt')
+	dst := os.join_path(dir, 'dst.txt')
+	os.write_file(src, 'precious-move-data')!
+	mut entries := [
+		JournalEntry{
+			kind:     'move'
+			src_path: src
+			dst_path: dst
+		},
+	]
+	record_transfer_batch(jpath, mut entries)!
+
+	fail_copy_verified := fn (p string, j TransferJournal) ! {
+		if j.entries.len > 0 && j.entries[0].status == 'copy_verified' {
+			return error('injected pre-delete persist failure')
+		}
+		persist_journal(p, j)!
+	}
+	rep := resume_journal_with_writer(jpath, fn (_ int, _ int, _ string) {}, fail_copy_verified)
+	assert rep.failed == 1
+	assert rep.completed == 0
+	assert rep.errors.any(it.contains('injected pre-delete persist failure'))
+	// Crucial invariant: source must NOT be deleted when copy_verified wasn't durably persisted!
+	assert os.exists(src)
+	assert os.read_file(src)! == 'precious-move-data'
+	assert os.exists(dst)
+	assert os.read_file(dst)! == 'precious-move-data'
+	assert os.exists(jpath)
+	persisted := load_journal_checked(jpath)!
+	assert persisted.entries[0].status == 'in_progress'
+}

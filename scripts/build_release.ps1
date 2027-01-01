@@ -1,5 +1,5 @@
-param(
-  [string]$Version = "1.3.1",
+﻿param(
+  [string]$Version = "1.3.2",
   [string]$RepoSlug = ""
 )
 
