@@ -148,9 +148,21 @@ fn redo_action(rec UndoRecord, mut provider domain.FileSystemProvider) ! {
 
 struct BatchOutcome {
 mut:
-	succeeded []UndoRecord
-	failed    []UndoRecord
-	err_msg   string
+	succeeded       []UndoRecord
+	failed          []UndoRecord
+	recovery_issues []RecoveryIssue
+	err_msg         string
+}
+
+fn format_recovery_issues(issues []RecoveryIssue) string {
+	if issues.len == 0 {
+		return ''
+	}
+	mut parts := []string{cap: issues.len}
+	for iss in issues {
+		parts << '${iss.from_path} -> ${iss.to_path} (${iss.reason})'
+	}
+	return 'partial recovery needed: ' + parts.join('; ')
 }
 
 fn stage_candidate(dir string, idx int, attempt int) string {
@@ -160,6 +172,7 @@ fn stage_candidate(dir string, idx int, attempt int) string {
 fn (mut e OperationEngine) apply_batch(recs []UndoRecord, undo bool, mut provider domain.FileSystemProvider) BatchOutcome {
 	mut ok := map[int]bool{}
 	mut err_msg := ''
+	mut issues := []RecoveryIssue{}
 	mut rename_recs := []UndoRecord{}
 	for rec in recs {
 		if rec.kind == .rename || rec.kind == .move {
@@ -203,23 +216,41 @@ fn (mut e OperationEngine) apply_batch(recs []UndoRecord, undo bool, mut provide
 		if !staged_all {
 			for j := tmps.len - 1; j >= 0; j-- {
 				cur := if undo { rename_recs[j].dst_path } else { rename_recs[j].src_path }
-				provider.rename(tmps[j], cur) or {}
+				provider.rename(tmps[j], cur) or {
+					issues << RecoveryIssue{
+						from_path: tmps[j]
+						to_path:   cur
+						reason:    err.msg()
+					}
+				}
 			}
 		} else {
 			for i, rec in rename_recs {
 				target := if undo { rec.src_path } else { rec.dst_path }
 				provider.rename(tmps[i], target) or {
 					err_msg = err.msg()
-					// Roll back already-committed renames (0..i-1) via tmps, then restore all cur paths
-					// so a grouped batch rename is strictly all-or-nothing.
+					// Roll back already-committed renames (0..i-1) via tmps, then restore all cur paths.
+					// Never swallow rollback failures: record every path requiring manual attention.
 					for k := i - 1; k >= 0; k-- {
 						committed_target := if undo { rename_recs[k].src_path } else { rename_recs[k].dst_path }
-						provider.rename(committed_target, tmps[k]) or {}
+						provider.rename(committed_target, tmps[k]) or {
+							issues << RecoveryIssue{
+								from_path: committed_target
+								to_path:   tmps[k]
+								reason:    err.msg()
+							}
+						}
 						ok.delete(rename_recs[k].job_id)
 					}
 					for j := rename_recs.len - 1; j >= 0; j-- {
 						cur := if undo { rename_recs[j].dst_path } else { rename_recs[j].src_path }
-						provider.rename(tmps[j], cur) or {}
+						provider.rename(tmps[j], cur) or {
+							issues << RecoveryIssue{
+								from_path: tmps[j]
+								to_path:   cur
+								reason:    err.msg()
+							}
+						}
 					}
 					break
 				}
@@ -247,7 +278,8 @@ fn (mut e OperationEngine) apply_batch(recs []UndoRecord, undo bool, mut provide
 		}
 	}
 	mut out := BatchOutcome{
-		err_msg: err_msg
+		recovery_issues: issues
+		err_msg:         err_msg
 	}
 	for rec in recs {
 		if ok[rec.job_id] {
@@ -291,9 +323,16 @@ pub fn (mut e OperationEngine) undo_last(mut provider domain.FileSystemProvider)
 	for i := out.failed.len - 1; i >= 0; i-- {
 		e.undo_stack << out.failed[i]
 	}
+	if out.recovery_issues.len > 0 {
+		e.last_recovery_issues = out.recovery_issues.clone()
+		e.log_locked('UNDO RECOVERY NEEDED: ${format_recovery_issues(out.recovery_issues)}')
+	}
 	e.mu.unlock()
 	for rec in out.succeeded {
 		e.push_activity('Undid', if rec.dst_path.len > 0 { rec.dst_path.all_after_last('/') } else { rec.src_path.all_after_last('/') }, rec.label, rec.kind)
+	}
+	if out.recovery_issues.len > 0 {
+		return error('undo failed: ${out.err_msg} (${format_recovery_issues(out.recovery_issues)})')
 	}
 	if out.err_msg.len > 0 {
 		return error('undo failed: ${out.err_msg}')
@@ -331,9 +370,16 @@ pub fn (mut e OperationEngine) redo_last(mut provider domain.FileSystemProvider)
 	for i := out.failed.len - 1; i >= 0; i-- {
 		e.redo_stack << out.failed[i]
 	}
+	if out.recovery_issues.len > 0 {
+		e.last_recovery_issues = out.recovery_issues.clone()
+		e.log_locked('REDO RECOVERY NEEDED: ${format_recovery_issues(out.recovery_issues)}')
+	}
 	e.mu.unlock()
 	for rec in out.succeeded {
 		e.push_activity('Redid', if rec.dst_path.len > 0 { rec.dst_path.all_after_last('/') } else { rec.src_path.all_after_last('/') }, rec.label, rec.kind)
+	}
+	if out.recovery_issues.len > 0 {
+		return error('redo failed: ${out.err_msg} (${format_recovery_issues(out.recovery_issues)})')
 	}
 	if out.err_msg.len > 0 {
 		return error('redo failed: ${out.err_msg}')

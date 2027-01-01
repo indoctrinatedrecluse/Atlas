@@ -1,5 +1,7 @@
 module ops
 
+import os
+import rand
 import sync
 import time
 import domain
@@ -27,6 +29,7 @@ pub enum JobStatus {
 	pending
 	running
 	completed
+	partial
 	skipped
 	cancelled
 	failed
@@ -37,10 +40,45 @@ pub fn (s JobStatus) label() string {
 		.pending { 'PENDING' }
 		.running { 'RUNNING' }
 		.completed { 'DONE' }
+		.partial { 'PARTIAL' }
 		.skipped { 'SKIPPED' }
 		.cancelled { 'CANCELLED' }
 		.failed { 'FAILED' }
 	}
+}
+
+// OperationPlan captures validated intent before execution (decoupled from queue mechanics).
+pub struct OperationPlan {
+pub:
+	kind     JobKind
+	src_path string
+	dst_path string
+	policy   ConflictPolicy = .skip
+}
+
+// RecoveryIssue records an exact path requiring manual attention after partial failure/rollback.
+pub struct RecoveryIssue {
+pub:
+	from_path string
+	to_path   string
+	reason    string
+}
+
+// OperationResult summarizes an executed operation including recovery details when partial.
+pub struct OperationResult {
+pub:
+	status   JobStatus
+	message  string
+	dst_path string
+	issues   []RecoveryIssue
+}
+
+pub struct DirCopyReport {
+pub:
+	copied        int
+	skipped_links int
+	total_bytes   i64
+	cleanup_error string
 }
 
 pub enum ConflictPolicy {
@@ -81,12 +119,15 @@ pub mut:
 	next_id     int = 1
 	next_group  int = 1
 	jobs        []OperationJob
-	audit       []string
-	activity    []ActivityItem
-	undo_stack  []UndoRecord
-	redo_stack  []UndoRecord
-	worker_busy bool
-	dirty_ui    bool
+	audit                []string
+	activity             []ActivityItem
+	undo_stack           []UndoRecord
+	redo_stack           []UndoRecord
+	last_recovery_issues []RecoveryIssue
+	journal_path         string
+	worker_busy          bool
+	stop_requested       bool
+	dirty_ui             bool
 }
 
 pub fn new_engine() OperationEngine {
@@ -248,24 +289,34 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 				return job
 			}
 			if src_stat.kind == .dir {
-				copied, skipped_links := copy_dir_recursive(mut provider, job.src_path, target) or {
+				rep := copy_dir_staged(mut provider, job.src_path, target) or {
 					job = fail_job(job, err.msg())
 					e.commit_job(idx, job, '#${job.id} FAIL COPY DIR ${job.src_path}: ${err.msg()}')
 					return job
 				}
 				job.dst_path = target
-				msg := if skipped_links > 0 {
-					'Copied ${copied} files (${skipped_links} symlinks skipped)'
+				msg := if rep.skipped_links > 0 {
+					'Copied ${rep.copied} files (${rep.skipped_links} symlinks skipped)'
 				} else {
-					'Copied dir (${copied} files)'
+					'Copied & verified dir (${rep.copied} files)'
 				}
 				job = complete_job(job, msg)
-				e.push_activity('Copied', target.all_after_last('/'), '${copied} files', .copy)
+				e.push_activity('Copied', target.all_after_last('/'), '${rep.copied} files', .copy)
 			} else {
 				if mut provider is fs.LocalFS {
 					mut eng_ref := e
 					job_idx := idx
-					fs.copy_file_streaming(job.src_path, target, fn [mut eng_ref, job_idx] (done i64, total i64) {
+					part_p := if e.journal_path.len > 0 { '${target}.atlas_part' } else { '' }
+					if e.journal_path.len > 0 {
+						upsert_journal_entry(e.journal_path, JournalEntry{
+							kind:      'copy'
+							src_path:  job.src_path
+							dst_path:  target
+							part_path: part_p
+							status:    'in_progress'
+						})
+					}
+					fs.copy_file_resumable(job.src_path, target, part_p, fn [mut eng_ref, job_idx] (done i64, total i64) {
 						if total > 0 {
 							pct := f64(done) / f64(total)
 							eng_ref.mu.lock()
@@ -279,6 +330,7 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 						e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
 						return job
 					}
+					remove_journal_entry(e.journal_path, 'copy', job.src_path, target)
 				} else {
 					provider.copy_file(job.src_path, target) or {
 						job = fail_job(job, err.msg())
@@ -300,7 +352,7 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 				e.commit_job(idx, job, '#${job.id} SKIP MOVE ${job.src_path} -> ${job.dst_path}')
 				return job
 			}
-			// Cross-volume safety: model move as copy + verify + delete if rename fails (§7.2).
+			// Cross-volume safety: stage + verify + commit + remove source (§7.2).
 			provider.rename(job.src_path, target) or {
 				src_stat := provider.stat(job.src_path) or {
 					job = fail_job(job, err.msg())
@@ -308,23 +360,65 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 					return job
 				}
 				if src_stat.kind == .dir {
-					_, _ := copy_dir_recursive(mut provider, job.src_path, target) or {
+					_ = copy_dir_staged(mut provider, job.src_path, target) or {
 						job = fail_job(job, err.msg())
 						e.commit_job(idx, job, '#${job.id} FAIL MOVE DIR ${job.src_path}: ${err.msg()}')
 						return job
 					}
 				} else {
-					provider.copy_file(job.src_path, target) or {
-						job = fail_job(job, err.msg())
-						e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${err.msg()}')
-						return job
+					mut use_local_journal := false
+					if mut provider is fs.LocalFS {
+						use_local_journal = e.journal_path.len > 0
+					}
+					if use_local_journal {
+						part_p := '${target}.atlas_part'
+						upsert_journal_entry(e.journal_path, JournalEntry{
+							kind:      'move'
+							src_path:  job.src_path
+							dst_path:  target
+							part_path: part_p
+							status:    'in_progress'
+						})
+						hash := fs.copy_file_resumable(job.src_path, target, part_p, fn (_ i64, _ i64) {}) or {
+							job = fail_job(job, err.msg())
+							e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${err.msg()}')
+							return job
+						}
+						upsert_journal_entry(e.journal_path, JournalEntry{
+							kind:       'move'
+							src_path:   job.src_path
+							dst_path:   target
+							part_path:  part_p
+							src_sha256: hash
+							status:     'copy_verified'
+						})
+					} else {
+						provider.copy_file(job.src_path, target) or {
+							job = fail_job(job, err.msg())
+							e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${err.msg()}')
+							return job
+						}
 					}
 				}
 				provider.remove(job.src_path, true) or {
-					job = fail_job(job, 'Copied, failed to remove source: ${err.msg()}')
-					e.commit_job(idx, job, '#${job.id} PARTIAL MOVE ${job.src_path}: ${err.msg()}')
+					job.dst_path = target
+					job.status = .partial
+					job.progress = 0.90
+					job.message = 'Copied & verified to ${target}, failed to remove source: ${err.msg()}'
+					job.finished_at = time.now().unix()
+					e.mu.lock()
+					e.last_recovery_issues = [
+						RecoveryIssue{
+							from_path: job.src_path
+							to_path:   target
+							reason:    'verified copy at destination; source removal failed: ${err.msg()}'
+						},
+					]
+					e.mu.unlock()
+					e.commit_job(idx, job, '#${job.id} PARTIAL MOVE ${job.src_path} -> ${target}: ${err.msg()}')
 					return job
 				}
+				remove_journal_entry(e.journal_path, 'move', job.src_path, target)
 			}
 			job.dst_path = target
 			job = complete_job(job, 'Moved')
@@ -335,11 +429,17 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 	return job
 }
 
-// copy_dir_recursive copies directories safely without blindly following symlinks (§7.2).
+// copy_dir_recursive performs a staged, verified recursive directory copy (§7.2).
 pub fn copy_dir_recursive(mut provider domain.FileSystemProvider, src_root string, dst_root string) !(int, int) {
+	rep := copy_dir_staged(mut provider, src_root, dst_root)!
+	return rep.copied, rep.skipped_links
+}
+
+fn copy_tree_into(mut provider domain.FileSystemProvider, src_root string, dst_root string) !(int, int, i64) {
 	provider.mkdir(dst_root)!
 	mut copied := 0
 	mut skipped_links := 0
+	mut total_bytes := i64(0)
 	entries := provider.list(src_root)!
 	for entry in entries {
 		child_dst := domain.normalize_join(dst_root, entry.name)
@@ -348,17 +448,112 @@ pub fn copy_dir_recursive(mut provider domain.FileSystemProvider, src_root strin
 				skipped_links++
 			}
 			.dir {
-				c, s := copy_dir_recursive(mut provider, entry.path, child_dst)!
+				c, s, b := copy_tree_into(mut provider, entry.path, child_dst)!
 				copied += c
 				skipped_links += s
+				total_bytes += b
 			}
 			else {
 				provider.copy_file(entry.path, child_dst)!
 				copied++
+				total_bytes += entry.size
 			}
 		}
 	}
-	return copied, skipped_links
+	return copied, skipped_links, total_bytes
+}
+
+fn tree_totals(provider domain.FileSystemProvider, root string) !(int, i64) {
+	mut files := 0
+	mut bytes := i64(0)
+	entries := provider.list(root)!
+	for entry in entries {
+		match entry.kind {
+			.symlink {}
+			.dir {
+				f, b := tree_totals(provider, entry.path)!
+				files += f
+				bytes += b
+			}
+			else {
+				files++
+				bytes += entry.size
+			}
+		}
+	}
+	return files, bytes
+}
+
+// copy_dir_staged copies into a unique sibling staging dir, verifies file count & total bytes,
+// and commits to `dst_root` only after verification succeeds. On error, removes the staging dir
+// while preserving the original error and reporting any cleanup failure separately.
+pub fn copy_dir_staged(mut provider domain.FileSystemProvider, src_root string, dst_root string) !DirCopyReport {
+	parent := domain.parent_path(dst_root)
+	mut stage := ''
+	for _ in 0 .. 32 {
+		cand := domain.normalize_join(parent, '.__atlas_stage_${os.getpid()}_${time.now().unix_nano()}_${rand.hex(6)}')
+		if !provider.exists(cand) {
+			stage = cand
+			break
+		}
+	}
+	if stage.len == 0 {
+		return error('could not allocate unique staging directory in ${parent}')
+	}
+	cleanup_stage := fn (mut prov domain.FileSystemProvider, s string) string {
+		if !prov.exists(s) {
+			return ''
+		}
+		prov.remove(s, true) or { return err.msg() }
+		return ''
+	}
+
+	copied, skipped_links, src_bytes := copy_tree_into(mut provider, src_root, stage) or {
+		orig := err.msg()
+		cl_err := cleanup_stage(mut provider, stage)
+		if cl_err.len > 0 {
+			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(orig)
+	}
+	dst_files, dst_bytes := tree_totals(provider, stage) or {
+		orig := 'verification failed: ${err.msg()}'
+		cl_err := cleanup_stage(mut provider, stage)
+		if cl_err.len > 0 {
+			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(orig)
+	}
+	if dst_files != copied || dst_bytes != src_bytes {
+		cl_err := cleanup_stage(mut provider, stage)
+		base := 'directory copy verification mismatch (src=${copied}f/${src_bytes}B, dst=${dst_files}f/${dst_bytes}B)'
+		if cl_err.len > 0 {
+			return error('${base} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(base)
+	}
+	// Commit verified staging dir into final destination (if overwriting an existing dir, reject safely).
+	if provider.exists(dst_root) {
+		cl_err := cleanup_stage(mut provider, stage)
+		base := 'destination directory already exists: ${dst_root}'
+		if cl_err.len > 0 {
+			return error('${base} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(base)
+	}
+	provider.rename(stage, dst_root) or {
+		orig := 'staging commit failed (${stage} -> ${dst_root}): ${err.msg()}'
+		cl_err := cleanup_stage(mut provider, stage)
+		if cl_err.len > 0 {
+			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(orig)
+	}
+	return DirCopyReport{
+		copied:        copied
+		skipped_links: skipped_links
+		total_bytes:   src_bytes
+	}
 }
 
 pub fn (mut e OperationEngine) run_all(mut provider domain.FileSystemProvider) int {
@@ -374,17 +569,25 @@ pub fn (mut e OperationEngine) run_all(mut provider domain.FileSystemProvider) i
 }
 
 // run_all_async drains pending jobs on a background thread so the UI never freezes.
+// Strictly enforces one execution owner per provider instance.
 pub fn (mut e OperationEngine) run_all_async(mut provider domain.FileSystemProvider) bool {
 	e.mu.lock()
 	if e.worker_busy {
 		e.mu.unlock()
 		return false
 	}
+	e.stop_requested = false
 	e.worker_busy = true
 	e.mu.unlock()
 
 	spawn fn (mut eng OperationEngine, mut prov domain.FileSystemProvider) {
 		for {
+			eng.mu.lock()
+			stopping := eng.stop_requested
+			eng.mu.unlock()
+			if stopping {
+				break
+			}
 			if _ := eng.run_next(mut prov) {
 				eng.mu.lock()
 				eng.dirty_ui = true
@@ -399,6 +602,28 @@ pub fn (mut e OperationEngine) run_all_async(mut provider domain.FileSystemProvi
 		eng.mu.unlock()
 	}(mut e, mut provider)
 	return true
+}
+
+// request_stop asks the active async worker to stop cleanly after the current job completes.
+pub fn (mut e OperationEngine) request_stop() {
+	e.mu.lock()
+	e.stop_requested = true
+	e.mu.unlock()
+}
+
+// wait_for_worker blocks up to `timeout_ms` for the async worker to exit cleanly on shutdown.
+pub fn (mut e OperationEngine) wait_for_worker(timeout_ms int) bool {
+	deadline := time.now().unix_milli() + i64(timeout_ms)
+	for {
+		if !e.is_busy() {
+			return true
+		}
+		if time.now().unix_milli() >= deadline {
+			return false
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	return false
 }
 
 pub fn (mut e OperationEngine) consume_dirty_ui() bool {

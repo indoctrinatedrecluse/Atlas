@@ -1949,6 +1949,8 @@ pub fn handle_event(mut state app.AppState, id string) {
 		'ctx_pl_open_dir' { state.close_context_menu(); state.reveal_plugin_dir() }
 		'ctx_pl_reload' { state.close_context_menu(); state.reload_plugins() }
 		'ops_run_all' { state.run_queue() }
+		'ops_journal_resume' { state.resume_interrupted_transfers() }
+		'ops_journal_discard' { state.discard_interrupted_transfers() }
 		'ops_toggle_trash' { state.toggle_recycle_bin(); state.persist_config() }
 		'ops_bench_10k' { state.run_bench_10k() }
 		'search_index_now' { state.rebuild_index() }

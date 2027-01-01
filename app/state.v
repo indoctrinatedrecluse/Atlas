@@ -338,6 +338,8 @@ pub mut:
 	drag_cur_x       f64
 	drag_cur_y       f64
 	drag_active      bool
+	journal_pending  int
+	journal_resuming bool
 }
 
 fn build_quick_dirs(demo bool, provider domain.FileSystemProvider) []domain.Bookmark {
@@ -442,6 +444,12 @@ pub fn new_local_state() &AppState {
 	state.terminal_label = if _, lbl := fs.find_terminal() { lbl } else { 'Terminal' }
 	state.everything = fs.probe_everything()
 	state.rclone_status = fs.probe_rclone()
+	state.engine.journal_path = ops.default_journal_path()
+	j_pending := ops.load_journal(state.engine.journal_path).pending_count()
+	if j_pending > 0 {
+		state.journal_pending = j_pending
+		state.push_toast('${j_pending} interrupted transfer(s) — Operations to Resume', 'amber')
+	}
 	// Probe WSL distros off the startup path; bookmarks are appended on the UI thread in tick().
 	spawn fn [mut state] () {
 		distros := fs.probe_wsl_distros()

@@ -706,7 +706,7 @@ pub fn build_operations_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.
 	for j in state.engine.jobs {
 		if j.status == .completed {
 			done_n++
-		} else if j.status in [.failed, .skipped, .cancelled] {
+		} else if j.status in [.failed, .partial, .skipped, .cancelled] {
 			fail_n++
 		}
 	}
@@ -803,8 +803,46 @@ pub fn build_operations_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.
 		])
 	}
 
+	// Optional crash-recovery / rollback warning banner
+	mut body_y := kpi_y + kpi_h + 10.0
+	if state.journal_pending > 0 || state.engine.last_recovery_issues.len > 0 {
+		ban_h := 34.0
+		ban_col := if state.engine.last_recovery_issues.len > 0 { p.red } else { p.amber }
+		ban_msg := if state.journal_pending > 0 {
+			'INTERRUPTED JOURNAL: ${state.journal_pending} unfinished transfer(s) — resume safely with SHA-256 verification'
+		} else {
+			'RECOVERY NEEDED: ${state.engine.last_recovery_issues.len} path(s) require attention (see Audit Log)'
+		}
+		mut ban_kids := [
+			ui.view('op_ban_bar', ui.rect(0, 0, 3, ban_h), box_flat(ban_col, 2), []ui.Element{}),
+			ui.label('op_ban_txt', text_trunc(ban_msg, 72), ui.rect(12, 9, math.max(120.0, bounds.width - 216), 16), ui.TextStyle{
+				color:       ban_col
+				size:        9
+				font_family: mono_font
+				bold:        true
+			}),
+			ui.button('ops_journal_discard', 'DISCARD', ui.rect(bounds.width - 102, 6, 66, 22), box_bordered(p.bg_root, p.border_soft, 3, 1), ui.TextStyle{
+				color:       p.ink_muted
+				size:        8
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			}),
+		]
+		if state.journal_pending > 0 {
+			ban_kids << ui.button('ops_journal_resume', 'RESUME', ui.rect(bounds.width - 174, 6, 66, 22), box_flat(ban_col, 3), ui.TextStyle{
+				color:       p.on_accent
+				size:        8
+				font_family: mono_font
+				bold:        true
+				align:       .center
+			})
+		}
+		kids << ui.view('op_ban', ui.rect(14, body_y, bounds.width - 28, ban_h), box_glow(p.bg_surface_hi, ban_col, 5, 1, ban_col, 0.25, p.effects), ban_kids)
+		body_y += ban_h + 8.0
+	}
+
 	// Split main body: Left = Job Queue, Right = Visual Undo/Redo Timeline
-	body_y := kpi_y + kpi_h + 10.0
 	audit_h := 112.0
 	body_h := math.max(180.0, bounds.height - body_y - audit_h - 16.0)
 	left_w := if op_narrow { (bounds.width - 36.0) * 0.50 } else { math.max(240.0, (bounds.width - 36.0) * 0.52) }
@@ -837,6 +875,7 @@ pub fn build_operations_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.
 				.completed { p.green }
 				.running { p.cyan }
 				.pending { p.yellow }
+				.partial { p.amber }
 				.skipped { p.amber }
 				.cancelled { p.ink_dim }
 				.failed { p.red }

@@ -2,6 +2,8 @@ module fs
 
 import os
 import crypto.sha256
+import rand
+import time
 import domain
 
 #include <windows.h>
@@ -23,6 +25,68 @@ type FnGetLogicalDrives = fn () u32
 fn C.GetDiskFreeSpaceExW(lpDirectoryName &u16, lpFreeBytesAvailable &u64, lpTotalNumberOfBytes &u64, lpTotalNumberOfFreeBytes &u64) int
 fn C.LoadLibraryA(name &char) voidptr
 fn C.GetProcAddress(handle voidptr, procname &u8) voidptr
+fn C.CreateFileW(name &u16, access u32, share u32, sec voidptr, disp u32, flags u32, tmpl voidptr) voidptr
+fn C.CloseHandle(h voidptr) int
+
+const generic_write_flag = u32(0x40000000)
+const create_new_disp = u32(1)
+const file_attr_normal = u32(0x80)
+const invalid_handle_ptr = voidptr(i64(-1))
+
+// unique_temp_path returns a collision-resistant sibling temp path in `dir`
+// (PID + timestamp ns + 64-bit random hex).
+pub fn unique_temp_path(dir string, prefix string) string {
+	rnd := rand.hex(8)
+	ns := time.now().unix_nano()
+	name := '${prefix}_${os.getpid()}_${ns}_${rnd}.tmp'
+	return domain.normalize_join(dir, name)
+}
+
+// reserve_exclusive_temp atomically reserves a new unique file using OS CREATE_NEW
+// so concurrent threads or processes can never collide on the same temp file.
+pub fn reserve_exclusive_temp(dir string, prefix string) !string {
+	if !os.is_dir(dir) {
+		os.mkdir_all(dir)!
+	}
+	for _ in 0 .. 64 {
+		cand := unique_temp_path(dir, prefix)
+		$if windows {
+			h := C.CreateFileW(cand.replace('/', '\\').to_wide(), generic_write_flag, u32(0), unsafe { nil }, create_new_disp, file_attr_normal, unsafe { nil })
+			if h != invalid_handle_ptr && h != unsafe { nil } {
+				C.CloseHandle(h)
+				return cand
+			}
+			continue
+		} $else {
+			if !os.exists(cand) && !os.is_link(cand) {
+				os.write_file(cand, '') or { continue }
+				return cand
+			}
+		}
+	}
+	return error('failed to allocate exclusive temporary file in ${dir}')
+}
+
+// write_file_atomic writes bytes to an exclusive sibling temp file and atomically
+// replaces `path` (via MoveFileExW on Windows) so crashes never truncate `path`.
+pub fn write_file_atomic(path string, data []u8) ! {
+	dir := os.dir(path)
+	tmp_path := reserve_exclusive_temp(dir, '.atlas_tmp')!
+	mut f := os.create(tmp_path) or {
+		os.rm(tmp_path) or {}
+		return err
+	}
+	f.write(data) or {
+		f.close()
+		os.rm(tmp_path) or {}
+		return err
+	}
+	f.close()
+	if !replace_file_atomic(tmp_path, path) {
+		os.rm(tmp_path) or {}
+		return error('atomic commit failed for ${path}')
+	}
+}
 
 const fo_delete = u32(0x0003)
 const fof_silent = u16(0x0004)
@@ -265,18 +329,9 @@ pub fn (mut l LocalFS) mkdir(path string) ! {
 	os.mkdir_all(path)!
 }
 
-// write_bytes writes via a sibling temporary file and atomically renames into place (§7.2).
+// write_bytes writes via an exclusive sibling temporary file and atomically commits into place (§7.2).
 pub fn (mut l LocalFS) write_bytes(path string, data []u8) ! {
-	dir := os.dir(path)
-	if !os.is_dir(dir) {
-		os.mkdir_all(dir)!
-	}
-	tmp_path := '${path}.atlas_tmp_${os.getpid()}'
-	os.write_file_array(tmp_path, data)!
-	os.mv(tmp_path, path) or {
-		os.rm(tmp_path) or {}
-		return err
-	}
+	write_file_atomic(path, data)!
 }
 
 pub fn (mut l LocalFS) rename(old_path string, new_path string) ! {
@@ -314,8 +369,16 @@ pub fn (mut l LocalFS) copy_file(src string, dst string) ! {
 }
 
 // copy_file_streaming copies a file in 2 MB buffered chunks, computes source SHA-256 inline,
-// invokes on_progress(bytes_done, total_bytes), verifies destination hash, and atomically renames.
+// invokes on_progress(bytes_done, total_bytes), verifies destination hash, and atomically commits.
 pub fn copy_file_streaming(src string, dst string, on_progress fn (i64, i64)) ! {
+	_ = copy_file_resumable(src, dst, '', on_progress)!
+}
+
+// copy_file_resumable supports crash/power-cut byte-offset resume via a `.atlas_part` file:
+// if `part_path` exists and its prefix SHA-256 matches bytes [0..part_size) of `src`,
+// copying appends from `part_size`; otherwise it safely restarts from byte 0.
+// Returns the verified source/destination SHA-256 hex digest.
+pub fn copy_file_resumable(src string, dst string, part_path string, on_progress fn (i64, i64)) !string {
 	if os.is_link(src) {
 		return error('refusing to blindly copy symlink: ${src}')
 	}
@@ -326,21 +389,65 @@ pub fn copy_file_streaming(src string, dst string, on_progress fn (i64, i64)) ! 
 	if !os.is_dir(dst_dir) {
 		os.mkdir_all(dst_dir)!
 	}
-	tmp_path := '${dst}.atlas_tmp_${os.getpid()}'
 	total := i64(os.file_size(src))
+	use_part := part_path.len > 0
+	tmp_path := if use_part {
+		part_path
+	} else {
+		reserve_exclusive_temp(dst_dir, '.atlas_copy')!
+	}
 	mut src_f := os.open(src)!
 	defer { src_f.close() }
-	mut dst_f := os.create(tmp_path)!
 	mut src_h := sha256.new()
 	mut buf := []u8{len: 2 * 1024 * 1024} // 2 MB high-throughput streaming buffer
 	mut done := i64(0)
+	mut resuming := false
+
+	if use_part && os.is_file(tmp_path) {
+		part_sz := i64(os.file_size(tmp_path))
+		if part_sz > 0 && part_sz <= total {
+			src_pfx := file_range_sha256(src, part_sz) or { '' }
+			part_pfx := file_range_sha256(tmp_path, part_sz) or { '' }
+			if src_pfx.len == 64 && src_pfx == part_pfx {
+				// Feed verified prefix into running src hash so we still verify full SHA-256!
+				mut p_f := os.open(tmp_path) or {
+					return error('failed to open partial file for resume: ${err.msg()}')
+				}
+				mut left := part_sz
+				for left > 0 {
+					want := if left < i64(buf.len) { int(left) } else { buf.len }
+					n := p_f.read(mut buf[..want]) or { break }
+					if n <= 0 { break }
+					src_h.write(unsafe { buf[..n] }) or {}
+					left -= i64(n)
+				}
+				p_f.close()
+				if left == 0 {
+					src_f.seek(part_sz, .start) or {
+						return error('failed to seek source to offset ${part_sz}: ${err.msg()}')
+					}
+					done = part_sz
+					resuming = true
+					on_progress(done, total)
+				} else {
+					src_h = sha256.new()
+				}
+			}
+		}
+	}
+
+	mut dst_f := if resuming {
+		os.open_append(tmp_path)!
+	} else {
+		os.create(tmp_path)!
+	}
 	for {
 		n := src_f.read(mut buf) or {
 			if err is os.Eof {
 				break
 			}
 			dst_f.close()
-			os.rm(tmp_path) or {}
+			if !use_part { os.rm(tmp_path) or {} }
 			return err
 		}
 		if n == 0 {
@@ -349,7 +456,7 @@ pub fn copy_file_streaming(src string, dst string, on_progress fn (i64, i64)) ! 
 		chunk := unsafe { buf[..n] }
 		dst_f.write(chunk) or {
 			dst_f.close()
-			os.rm(tmp_path) or {}
+			if !use_part { os.rm(tmp_path) or {} }
 			return err
 		}
 		src_h.write(chunk) or {}
@@ -359,17 +466,44 @@ pub fn copy_file_streaming(src string, dst string, on_progress fn (i64, i64)) ! 
 	dst_f.close()
 	src_hash := src_h.sum([]).hex()
 	dst_hash := file_sha256(tmp_path) or {
-		os.rm(tmp_path) or {}
+		if !use_part { os.rm(tmp_path) or {} }
 		return err
 	}
 	if src_hash != dst_hash {
 		os.rm(tmp_path) or {}
 		return error('post-copy SHA-256 mismatch for ${dst}')
 	}
-	os.mv(tmp_path, dst) or {
-		os.rm(tmp_path) or {}
-		return err
+	if !replace_file_atomic(tmp_path, dst) {
+		if !use_part { os.rm(tmp_path) or {} }
+		return error('atomic commit failed moving ${tmp_path} -> ${dst}')
 	}
+	return src_hash
+}
+
+fn file_range_sha256(path string, byte_count i64) !string {
+	mut f := os.open(path)!
+	defer { f.close() }
+	mut h := sha256.new()
+	mut buf := []u8{len: 1024 * 1024}
+	mut left := byte_count
+	for left > 0 {
+		want := if left < i64(buf.len) { int(left) } else { buf.len }
+		n := f.read(mut buf[..want]) or {
+			if err is os.Eof {
+				break
+			}
+			return err
+		}
+		if n <= 0 {
+			break
+		}
+		h.write(unsafe { buf[..n] })!
+		left -= i64(n)
+	}
+	if left != 0 {
+		return error('unexpected EOF while hashing prefix of ${path}')
+	}
+	return h.sum([]).hex()
 }
 
 pub fn file_partial_sha256(path string, max_bytes int) !string {

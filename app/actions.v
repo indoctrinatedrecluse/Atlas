@@ -360,10 +360,21 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 		out_zip = domain.normalize_join(base_dir, zip_name)
 		suffix++
 	}
+	jpath := ops.default_journal_path()
+	mut j_entries := [ops.JournalEntry{
+		kind:      'zip'
+		dst_path:  out_zip
+		base_dir:  base_dir
+		rel_names: names
+	}]
+	ops.record_transfer_batch(jpath, mut j_entries) or {}
 	fs.create_zip_archive(base_dir, names, out_zip) or {
+		s.journal_pending = ops.load_journal(jpath).pending_count()
 		s.status = 'Zip failed: ${err.msg()}'
 		return
 	}
+	ops.discard_journal(jpath)
+	s.journal_pending = 0
 	s.reload_both()
 	s.select_by_path(out_zip)
 	s.status = 'Compressed ${items.len} item(s) -> ${zip_name}'
@@ -382,12 +393,55 @@ pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 	base_name := archive_base_name(entry.name)
 	target_parent := if to_other { s.other_pane_ref().path } else { domain.parent_path(entry.path) }
 	dst_dir := domain.normalize_join(target_parent, base_name)
+	jpath := ops.default_journal_path()
+	mut j_entries := [ops.JournalEntry{
+		kind:     'unzip'
+		src_path: entry.path
+		dst_path: dst_dir
+	}]
+	ops.record_transfer_batch(jpath, mut j_entries) or {}
 	fs.extract_archive(entry.path, dst_dir) or {
+		s.journal_pending = ops.load_journal(jpath).pending_count()
 		s.status = 'Extract failed: ${err.msg()}'
 		return
 	}
+	ops.discard_journal(jpath)
+	s.journal_pending = 0
 	s.reload_both()
 	s.status = 'Extracted ${entry.name} -> ${dst_dir}'
+}
+
+pub fn (mut s AppState) resume_interrupted_transfers() {
+	if s.journal_resuming {
+		return
+	}
+	jpath := ops.default_journal_path()
+	if ops.load_journal(jpath).pending_count() == 0 {
+		s.journal_pending = 0
+		return
+	}
+	s.journal_resuming = true
+	s.status = 'Resuming interrupted transfers...'
+	s.push_toast('RESUMING TRANSFERS...', 'cyan')
+	rep := ops.resume_journal(jpath, fn (_ int, _ int, _ string) {})
+	s.journal_resuming = false
+	s.journal_pending = ops.load_journal(jpath).pending_count()
+	s.reload_both()
+	if rep.failed > 0 {
+		s.status = 'Resumed ${rep.completed}, skipped ${rep.skipped}, failed ${rep.failed}.'
+		s.push_toast('RESUME: ${rep.completed} OK / ${rep.failed} ERR', 'amber')
+	} else {
+		s.status = 'Resumed ${rep.completed} transfer(s) (${rep.skipped} already done).'
+		s.push_toast('RESUMED ${rep.completed} TRANSFER(S)', 'green')
+	}
+}
+
+pub fn (mut s AppState) discard_interrupted_transfers() {
+	ops.discard_journal(ops.default_journal_path())
+	s.journal_pending = 0
+	s.engine.last_recovery_issues = []ops.RecoveryIssue{}
+	s.status = 'Cleared interrupted transfer journal and temp files.'
+	s.push_toast('JOURNAL CLEARED', 'cyan')
 }
 
 fn archive_base_name(name string) string {

@@ -79,6 +79,8 @@ fn schedule_tick() {
 		}
 		if atlas_app.update_ready_quit {
 			atlas_app.update_ready_quit = false
+			atlas_app.engine.request_stop()
+			atlas_app.engine.wait_for_worker(3000)
 			atlas_app.persist_config()
 			ui.after(0.45, fn () {
 				exit(0)

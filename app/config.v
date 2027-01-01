@@ -1,7 +1,7 @@
 module app
 
 import os
-import domain
+import toml
 import fs
 
 pub struct PersistedConfig {
@@ -33,12 +33,78 @@ pub fn config_path() string {
 	return os.join_path(os.getwd(), '.atlas', 'config.toml')
 }
 
+fn clamp_f64(v f64, lo f64, hi f64, fallback f64) f64 {
+	if v >= lo && v <= hi {
+		return v
+	}
+	return fallback
+}
+
+fn toml_string_array(doc toml.Doc, key string, limit int) []string {
+	mut out := []string{}
+	arr := doc.value_opt(key) or { return out }
+	for item in arr.array() {
+		if out.len >= limit {
+			break
+		}
+		s := item.string().trim_space()
+		if s.len > 0 {
+			out << s
+		}
+	}
+	return out
+}
+
+// load_config parses TOML using V's built-in `toml` parser so quoted paths,
+// escaped quotes, arrays, and `=` inside values are handled strictly.
+// Falls back to legacy repeated-key lines only when migrating pre-v1.3 configs.
 pub fn load_config(path string) PersistedConfig {
 	mut cfg := PersistedConfig{}
 	if !os.exists(path) {
 		return cfg
 	}
 	text := os.read_file(path) or { return cfg }
+	if doc := toml.parse_text(text) {
+		if v := doc.value_opt('ui.high_contrast') { cfg.high_contrast = v.bool() }
+		if v := doc.value_opt('ui.reduced_effects') { cfg.reduced_effects = v.bool() }
+		if v := doc.value_opt('ui.show_bottom_dock') { cfg.show_bottom_dock = v.bool() }
+		if v := doc.value_opt('ui.show_hidden') { cfg.show_hidden = v.bool() }
+		if v := doc.value_opt('ui.compact_density') { cfg.compact_density = v.bool() }
+		if v := doc.value_opt('ui.folders_first') { cfg.folders_first = v.bool() }
+		if v := doc.value_opt('ui.sync_panes') { cfg.sync_panes = v.bool() }
+		if v := doc.value_opt('ui.single_instance') { cfg.single_instance = v.bool() }
+		if v := doc.value_opt('ui.theme_accent') {
+			a := v.string().trim_space().to_lower()
+			if a in ['yellow', 'cyan', 'red', 'green'] {
+				cfg.theme_accent = a
+			}
+		}
+		if v := doc.value_opt('layout.side_w') { cfg.side_w = clamp_f64(v.f64(), 150, 360, cfg.side_w) }
+		if v := doc.value_opt('layout.insp_w') { cfg.insp_w = clamp_f64(v.f64(), 220, 460, cfg.insp_w) }
+		if v := doc.value_opt('layout.dock_h') { cfg.dock_h = clamp_f64(v.f64(), 116, 320, cfg.dock_h) }
+		if v := doc.value_opt('layout.pane_split') { cfg.pane_split = clamp_f64(v.f64(), 0.25, 0.75, cfg.pane_split) }
+		if v := doc.value_opt('safety.use_trash') { cfg.use_trash = v.bool() }
+		if v := doc.value_opt('session.left_view_grid') { cfg.left_view_grid = v.bool() }
+		if v := doc.value_opt('session.right_view_grid') { cfg.right_view_grid = v.bool() }
+		if v := doc.value_opt('session.last_mode') {
+			m := v.string().trim_space().to_lower()
+			if m.len > 0 { cfg.last_mode = m }
+		}
+		cfg.saved_tabs = toml_string_array(doc, 'session.saved_tabs', 8).filter(it.contains('|'))
+		mut recs := []string{}
+		for r in toml_string_array(doc, 'session.recent_dirs', 15) {
+			if r !in recs { recs << r }
+		}
+		cfg.recent_dirs = recs
+		cfg.named_layouts = toml_string_array(doc, 'session.named_layouts', 16).filter(it.count('|') >= 3)
+		cfg.folder_views = toml_string_array(doc, 'session.folder_views', 100).filter(it.count('|') >= 3)
+		return cfg
+	}
+	return load_legacy_config_lines(text)
+}
+
+fn load_legacy_config_lines(text string) PersistedConfig {
+	mut cfg := PersistedConfig{}
 	for line in text.split_into_lines() {
 		t := line.trim_space()
 		if t.len == 0 || t.starts_with('#') || t.starts_with('[') {
@@ -65,89 +131,58 @@ pub fn load_config(path string) PersistedConfig {
 			'right_view_grid' { cfg.right_view_grid = val }
 			'theme_accent' {
 				a := raw_val.trim('"').trim_space().to_lower()
-				if a in ['yellow', 'cyan', 'red', 'green'] {
-					cfg.theme_accent = a
-				}
+				if a in ['yellow', 'cyan', 'red', 'green'] { cfg.theme_accent = a }
 			}
 			'last_mode' {
-				cfg.last_mode = raw_val.trim('"').trim_space().to_lower()
+				m := raw_val.trim('"').trim_space().to_lower()
+				if m.len > 0 { cfg.last_mode = m }
 			}
 			'tab' {
 				s := raw_val.trim('"').trim_space()
-				if s.contains('|') {
-					cfg.saved_tabs << s
-				}
+				if s.contains('|') && cfg.saved_tabs.len < 8 { cfg.saved_tabs << s }
 			}
 			'recent' {
 				s := raw_val.trim('"').trim_space()
-				if s.len > 0 && s !in cfg.recent_dirs && cfg.recent_dirs.len < 15 {
-					cfg.recent_dirs << s
-				}
+				if s.len > 0 && s !in cfg.recent_dirs && cfg.recent_dirs.len < 15 { cfg.recent_dirs << s }
 			}
 			'layout' {
 				s := raw_val.trim('"').trim_space()
-				if s.count('|') >= 3 && cfg.named_layouts.len < 16 {
-					cfg.named_layouts << s
-				}
+				if s.count('|') >= 3 && cfg.named_layouts.len < 16 { cfg.named_layouts << s }
 			}
 			'fview' {
 				s := raw_val.trim('"').trim_space()
-				if s.count('|') >= 3 && cfg.folder_views.len < 100 {
-					cfg.folder_views << s
-				}
+				if s.count('|') >= 3 && cfg.folder_views.len < 100 { cfg.folder_views << s }
 			}
-			'side_w' {
-				v := raw_val.f64()
-				if v >= 150 && v <= 360 { cfg.side_w = v }
-			}
-			'insp_w' {
-				v := raw_val.f64()
-				if v >= 220 && v <= 460 { cfg.insp_w = v }
-			}
-			'dock_h' {
-				v := raw_val.f64()
-				if v >= 116 && v <= 320 { cfg.dock_h = v }
-			}
-			'pane_split' {
-				v := raw_val.f64()
-				if v >= 0.25 && v <= 0.75 { cfg.pane_split = v }
-			}
+			'side_w' { cfg.side_w = clamp_f64(raw_val.f64(), 150, 360, cfg.side_w) }
+			'insp_w' { cfg.insp_w = clamp_f64(raw_val.f64(), 220, 460, cfg.insp_w) }
+			'dock_h' { cfg.dock_h = clamp_f64(raw_val.f64(), 116, 320, cfg.dock_h) }
+			'pane_split' { cfg.pane_split = clamp_f64(raw_val.f64(), 0.25, 0.75, cfg.pane_split) }
 			else {}
 		}
 	}
 	return cfg
 }
 
-fn cfg_sanitize(v string) string {
-	return v.replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+fn toml_quote(v string) string {
+	return '"' + v.replace('\\', '\\\\').replace('"', '\\"').replace('\r', ' ').replace('\n', ' ') + '"'
+}
+
+fn toml_encode_array(items []string, limit int) string {
+	if items.len == 0 {
+		return '[]'
+	}
+	mut parts := []string{}
+	for i, s in items {
+		if i >= limit {
+			break
+		}
+		parts << '  ${toml_quote(s)},'
+	}
+	return '[\n${parts.join('\n')}\n]'
 }
 
 pub fn save_config(path string, cfg PersistedConfig) ! {
-	dir := domain.parent_path(path)
-	if !os.is_dir(dir) {
-		os.mkdir_all(dir)!
-	}
-	mut tab_lines := []string{}
-	for i, t in cfg.saved_tabs {
-		if i >= 8 { break }
-		tab_lines << 'tab = "${cfg_sanitize(t)}"'
-	}
-	mut rec_lines := []string{}
-	for i, r in cfg.recent_dirs {
-		if i >= 15 { break }
-		rec_lines << 'recent = "${cfg_sanitize(r)}"'
-	}
-	mut lay_lines := []string{}
-	for i, l in cfg.named_layouts {
-		if i >= 16 { break }
-		lay_lines << 'layout = "${cfg_sanitize(l)}"'
-	}
-	mut fv_lines := []string{}
-	for i, fv in cfg.folder_views {
-		if i >= 100 { break }
-		fv_lines << 'fview = "${cfg_sanitize(fv)}"'
-	}
-	content := '# ATLAS local preferences
+	content := '# ATLAS local preferences (TOML)
 [ui]
 high_contrast = ${cfg.high_contrast}
 reduced_effects = ${cfg.reduced_effects}
@@ -157,7 +192,7 @@ compact_density = ${cfg.compact_density}
 folders_first = ${cfg.folders_first}
 sync_panes = ${cfg.sync_panes}
 single_instance = ${cfg.single_instance}
-theme_accent = "${cfg_sanitize(cfg.theme_accent)}"
+theme_accent = ${toml_quote(cfg.theme_accent)}
 
 [layout]
 side_w = ${cfg.side_w:.0f}
@@ -171,16 +206,11 @@ use_trash = ${cfg.use_trash}
 [session]
 left_view_grid = ${cfg.left_view_grid}
 right_view_grid = ${cfg.right_view_grid}
-last_mode = "${cfg_sanitize(cfg.last_mode)}"
-${tab_lines.join('\n')}
-${rec_lines.join('\n')}
-${lay_lines.join('\n')}
-${fv_lines.join('\n')}
+last_mode = ${toml_quote(cfg.last_mode)}
+saved_tabs = ${toml_encode_array(cfg.saved_tabs, 8)}
+recent_dirs = ${toml_encode_array(cfg.recent_dirs, 15)}
+named_layouts = ${toml_encode_array(cfg.named_layouts, 16)}
+folder_views = ${toml_encode_array(cfg.folder_views, 100)}
 '
-	tmp_path := '${path}.tmp'
-	os.write_file(tmp_path, content)!
-	if !fs.replace_file_atomic(tmp_path, path) {
-		os.rm(tmp_path) or {}
-		return error('failed to write ${path}')
-	}
+	fs.write_file_atomic(path, content.bytes())!
 }
