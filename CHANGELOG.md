@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.4] - 2027-01-01
+
+### Fixed
+- **Pre-v1.3 hybrid config migration:** configs written by pre-v1.3 builds (modern `[section]` headers combined with repeated legacy `tab =` / `recent =` / `layout =` / `fview =` scalar keys) are now recognized and migrated instead of failing strict TOML parsing with a duplicate-key config error. Truly malformed TOML configs are still rejected and preserved.
+- Added regression coverage verifying hybrid legacy config values are recovered and re-saved as valid modern TOML.
+
 ## [1.3.3] - 2027-01-01
 
 ### Added
@@ -209,7 +215,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.4...HEAD
+[1.3.4]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.0...v1.3.1

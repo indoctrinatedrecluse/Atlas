@@ -82,3 +82,55 @@ fview = "c:/my docs|0|name|asc"
 	assert cfg.folder_views.len == 1
 	assert cfg.folder_views[0] == 'c:/my docs|0|name|asc'
 }
+
+fn test_pre_v13_hybrid_config_is_migrated() {
+	tmp := os.join_path(os.temp_dir(), 'atlas_hybrid_cfg_${os.getpid()}.toml')
+	defer { os.rm(tmp) or {} }
+	os.write_file(tmp, '# ATLAS local preferences
+[ui]
+high_contrast = true
+reduced_effects = false
+show_bottom_dock = true
+show_hidden = false
+compact_density = true
+folders_first = true
+sync_panes = false
+single_instance = true
+theme_accent = "cyan"
+
+[layout]
+side_w = 210
+insp_w = 288
+dock_h = 174
+pane_split = 0.500
+
+[safety]
+use_trash = true
+
+[session]
+left_view_grid = true
+right_view_grid = false
+last_mode = "browser"
+tab = "C:/Users/RECLUSE/Pictures/Screenshots|C:/Software|Screenshots"
+tab = "C:/Users/RECLUSE|C:/Software/ATLAS|Home"
+recent = "C:/Software"
+recent = "C:/Users/RECLUSE/Pictures/Screenshots"
+')!
+	cfg := load_config_checked(tmp)!
+	assert cfg.high_contrast == true
+	assert cfg.theme_accent == 'cyan'
+	assert cfg.side_w == 210
+	assert cfg.last_mode == 'browser'
+	assert cfg.right_view_grid == false
+	assert cfg.saved_tabs.len == 2
+	assert cfg.saved_tabs[0] == 'C:/Users/RECLUSE/Pictures/Screenshots|C:/Software|Screenshots'
+	assert cfg.saved_tabs[1] == 'C:/Users/RECLUSE|C:/Software/ATLAS|Home'
+	assert cfg.recent_dirs.len == 2
+	assert cfg.recent_dirs[0] == 'C:/Software'
+	// Saving after migration writes valid modern TOML that strict loading accepts.
+	save_config(tmp, cfg)!
+	reloaded := load_config_checked(tmp)!
+	assert reloaded.saved_tabs.len == 2
+	assert reloaded.recent_dirs[1] == 'C:/Users/RECLUSE/Pictures/Screenshots'
+	assert reloaded.theme_accent == 'cyan'
+}

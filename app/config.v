@@ -55,13 +55,17 @@ fn toml_string_array(doc toml.Doc, key string, limit int) []string {
 	return out
 }
 
-// is_legacy_config detects pre-v1.3 flat key=value configs (no [sections]) before
-// TOML parsing, so single-occurrence legacy keys aren't silently ignored as valid TOML.
-fn is_legacy_config(text string) bool {
-	legacy_keys := ['tab', 'recent', 'layout', 'fview', 'high_contrast', 'reduced_effects',
+fn legacy_config_keys() []string {
+	return ['tab', 'recent', 'layout', 'fview', 'high_contrast', 'reduced_effects',
 		'show_bottom_dock', 'show_hidden', 'use_trash', 'compact_density', 'folders_first',
 		'sync_panes', 'single_instance', 'left_view_grid', 'right_view_grid', 'theme_accent',
 		'last_mode', 'side_w', 'insp_w', 'dock_h', 'pane_split']
+}
+
+// is_legacy_config detects pre-v1.3 flat key=value configs (no [sections]) before
+// TOML parsing, so single-occurrence legacy keys aren't silently ignored as valid TOML.
+fn is_legacy_config(text string) bool {
+	legacy_keys := legacy_config_keys()
 	for line in text.split_into_lines() {
 		t := line.trim_space()
 		if t.len == 0 || t.starts_with('#') {
@@ -79,6 +83,40 @@ fn is_legacy_config(text string) bool {
 		}
 	}
 	return true
+}
+
+// is_legacy_hybrid_config detects configs written by pre-v1.3 builds: they used modern
+// [section] headers but serialized saved tabs/recents/layouts/folder views as repeated
+// scalar keys (`tab =`, `recent =`, `layout =`, `fview =`) that modern TOML rejects.
+fn is_legacy_hybrid_config(text string) bool {
+	legacy_keys := legacy_config_keys()
+	known_sections := ['[ui]', '[layout]', '[safety]', '[session]']
+	mut saw_section := false
+	mut saw_repeated_key := false
+	for line in text.split_into_lines() {
+		t := line.trim_space()
+		if t.len == 0 || t.starts_with('#') {
+			continue
+		}
+		if t.starts_with('[') {
+			if t !in known_sections {
+				return false
+			}
+			saw_section = true
+			continue
+		}
+		if !t.contains('=') {
+			return false
+		}
+		key := t.all_before('=').trim_space()
+		if key !in legacy_keys {
+			return false
+		}
+		if key in ['tab', 'recent', 'layout', 'fview'] {
+			saw_repeated_key = true
+		}
+	}
+	return saw_section && saw_repeated_key
 }
 
 fn parse_toml_config(doc toml.Doc) PersistedConfig {
@@ -128,7 +166,7 @@ pub fn load_config_checked(path string) !PersistedConfig {
 		return PersistedConfig{}
 	}
 	text := os.read_file(path) or { return error('failed to read config ${path}: ${err.msg()}') }
-	if is_legacy_config(text) {
+	if is_legacy_config(text) || is_legacy_hybrid_config(text) {
 		return load_legacy_config_lines(text)
 	}
 	if text.trim_space().len == 0 {
