@@ -336,6 +336,10 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 		s.status = 'Zip creation requires LOCAL FS.'
 		return
 	}
+	if s.engine.is_busy() || s.journal_resuming {
+		s.status = 'Background operations are running — wait for the queue to finish before compressing.'
+		return
+	}
 	items := s.active_selected_entries()
 	if items.len == 0 {
 		s.status = 'Select files/folders to compress.'
@@ -361,20 +365,28 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 		suffix++
 	}
 	jpath := ops.default_journal_path()
-	mut j_entries := [ops.JournalEntry{
+	ops.upsert_journal_entry(jpath, ops.JournalEntry{
 		kind:      'zip'
 		dst_path:  out_zip
 		base_dir:  base_dir
 		rel_names: names
-	}]
-	ops.record_transfer_batch(jpath, mut j_entries) or {}
+		status:    'in_progress'
+	})
 	fs.create_zip_archive(base_dir, names, out_zip) or {
+		ops.upsert_journal_entry(jpath, ops.JournalEntry{
+			kind:      'zip'
+			dst_path:  out_zip
+			base_dir:  base_dir
+			rel_names: names
+			status:    'failed'
+			error_msg: err.msg()
+		})
 		s.journal_pending = ops.load_journal(jpath).pending_count()
 		s.status = 'Zip failed: ${err.msg()}'
 		return
 	}
-	ops.discard_journal(jpath)
-	s.journal_pending = 0
+	ops.remove_journal_entry(jpath, 'zip', '', out_zip)
+	s.journal_pending = ops.load_journal(jpath).pending_count()
 	s.reload_both()
 	s.select_by_path(out_zip)
 	s.status = 'Compressed ${items.len} item(s) -> ${zip_name}'
@@ -383,6 +395,10 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 	if s.using_demo {
 		s.status = 'Archive extraction requires LOCAL FS.'
+		return
+	}
+	if s.engine.is_busy() || s.journal_resuming {
+		s.status = 'Background operations are running — wait for the queue to finish before extracting.'
 		return
 	}
 	entry := s.active_pane_ref().selected_entry() or { return }
@@ -394,19 +410,26 @@ pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 	target_parent := if to_other { s.other_pane_ref().path } else { domain.parent_path(entry.path) }
 	dst_dir := domain.normalize_join(target_parent, base_name)
 	jpath := ops.default_journal_path()
-	mut j_entries := [ops.JournalEntry{
+	ops.upsert_journal_entry(jpath, ops.JournalEntry{
 		kind:     'unzip'
 		src_path: entry.path
 		dst_path: dst_dir
-	}]
-	ops.record_transfer_batch(jpath, mut j_entries) or {}
+		status:   'in_progress'
+	})
 	fs.extract_archive(entry.path, dst_dir) or {
+		ops.upsert_journal_entry(jpath, ops.JournalEntry{
+			kind:      'unzip'
+			src_path:  entry.path
+			dst_path:  dst_dir
+			status:    'failed'
+			error_msg: err.msg()
+		})
 		s.journal_pending = ops.load_journal(jpath).pending_count()
 		s.status = 'Extract failed: ${err.msg()}'
 		return
 	}
-	ops.discard_journal(jpath)
-	s.journal_pending = 0
+	ops.remove_journal_entry(jpath, 'unzip', entry.path, dst_dir)
+	s.journal_pending = ops.load_journal(jpath).pending_count()
 	s.reload_both()
 	s.status = 'Extracted ${entry.name} -> ${dst_dir}'
 }
@@ -415,33 +438,53 @@ pub fn (mut s AppState) resume_interrupted_transfers() {
 	if s.journal_resuming {
 		return
 	}
+	if s.engine.is_busy() {
+		s.status = 'Wait for background operations to finish before resuming transfers.'
+		return
+	}
 	jpath := ops.default_journal_path()
 	if ops.load_journal(jpath).pending_count() == 0 {
 		s.journal_pending = 0
 		return
 	}
 	s.journal_resuming = true
-	s.status = 'Resuming interrupted transfers...'
+	s.status = 'Resuming interrupted transfers in background...'
 	s.push_toast('RESUMING TRANSFERS...', 'cyan')
-	rep := ops.resume_journal(jpath, fn (_ int, _ int, _ string) {})
-	s.journal_resuming = false
-	s.journal_pending = ops.load_journal(jpath).pending_count()
-	s.reload_both()
-	if rep.failed > 0 {
-		s.status = 'Resumed ${rep.completed}, skipped ${rep.skipped}, failed ${rep.failed}.'
-		s.push_toast('RESUME: ${rep.completed} OK / ${rep.failed} ERR', 'amber')
-	} else {
-		s.status = 'Resumed ${rep.completed} transfer(s) (${rep.skipped} already done).'
-		s.push_toast('RESUMED ${rep.completed} TRANSFER(S)', 'green')
-	}
+	spawn fn [mut s, jpath] () {
+		rep := ops.resume_journal(jpath, fn (_ int, _ int, _ string) {})
+		s.scan_mu.lock()
+		s.journal_resume_completed = rep.completed
+		s.journal_resume_skipped = rep.skipped
+		s.journal_resume_failed = rep.failed
+		s.journal_resume_ready = true
+		s.scan_mu.unlock()
+	}()
 }
 
 pub fn (mut s AppState) discard_interrupted_transfers() {
-	ops.discard_journal(ops.default_journal_path())
+	if s.journal_resuming {
+		s.status = 'Resume in progress — wait for it to finish before discarding.'
+		return
+	}
+	if s.engine.is_busy() {
+		s.status = 'Wait for background operations to finish before discarding the journal.'
+		return
+	}
+	jpath := ops.default_journal_path()
+	had_journal := ops.load_journal(jpath).entries.len > 0 || os.exists(jpath)
+	if had_journal {
+		ops.discard_journal(jpath)
+	}
 	s.journal_pending = 0
-	s.engine.last_recovery_issues = []ops.RecoveryIssue{}
-	s.status = 'Cleared interrupted transfer journal and temp files.'
-	s.push_toast('JOURNAL CLEARED', 'cyan')
+	s.engine.clear_recovery_issues()
+	s.recovery_issues = []ops.RecoveryIssue{}
+	if had_journal {
+		s.status = 'Cleared interrupted transfer journal and temp files.'
+		s.push_toast('JOURNAL CLEARED', 'cyan')
+	} else {
+		s.status = 'Cleared recovery warnings (details remain in the Operations audit log).'
+		s.push_toast('RECOVERY WARNINGS CLEARED', 'cyan')
+	}
 }
 
 fn archive_base_name(name string) string {

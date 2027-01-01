@@ -27,6 +27,7 @@ fn C.LoadLibraryA(name &char) voidptr
 fn C.GetProcAddress(handle voidptr, procname &u8) voidptr
 fn C.CreateFileW(name &u16, access u32, share u32, sec voidptr, disp u32, flags u32, tmpl voidptr) voidptr
 fn C.CloseHandle(h voidptr) int
+fn C._get_osfhandle(fd int) voidptr
 
 const generic_write_flag = u32(0x40000000)
 const create_new_disp = u32(1)
@@ -42,21 +43,21 @@ pub fn unique_temp_path(dir string, prefix string) string {
 	return domain.normalize_join(dir, name)
 }
 
-// reserve_exclusive_temp atomically reserves a new unique file using OS CREATE_NEW
-// so concurrent threads or processes can never collide on the same temp file.
-pub fn reserve_exclusive_temp(dir string, prefix string) !string {
+// reserve_exclusive_temp_with_ext atomically reserves a new unique file ending in `ext`
+// using OS CREATE_NEW so concurrent threads or processes can never collide on the same path.
+pub fn reserve_exclusive_temp_with_ext(dir string, prefix string, ext string) !string {
 	if !os.is_dir(dir) {
 		os.mkdir_all(dir)!
 	}
+	suffix := if ext.len > 0 && ext.starts_with('.') { ext } else { '.${ext}' }
 	for _ in 0 .. 64 {
-		cand := unique_temp_path(dir, prefix)
+		cand := domain.normalize_join(dir, '${prefix}_${os.getpid()}_${time.now().unix_nano()}_${rand.hex(8)}${suffix}')
 		$if windows {
 			h := C.CreateFileW(cand.replace('/', '\\').to_wide(), generic_write_flag, u32(0), unsafe { nil }, create_new_disp, file_attr_normal, unsafe { nil })
 			if h != invalid_handle_ptr && h != unsafe { nil } {
 				C.CloseHandle(h)
 				return cand
 			}
-			continue
 		} $else {
 			if !os.exists(cand) && !os.is_link(cand) {
 				os.write_file(cand, '') or { continue }
@@ -65,6 +66,11 @@ pub fn reserve_exclusive_temp(dir string, prefix string) !string {
 		}
 	}
 	return error('failed to allocate exclusive temporary file in ${dir}')
+}
+
+// reserve_exclusive_temp atomically reserves a new unique `.tmp` file using OS CREATE_NEW.
+pub fn reserve_exclusive_temp(dir string, prefix string) !string {
+	return reserve_exclusive_temp_with_ext(dir, prefix, '.tmp')
 }
 
 // write_file_atomic writes bytes to an exclusive sibling temp file and atomically
@@ -80,6 +86,13 @@ pub fn write_file_atomic(path string, data []u8) ! {
 		f.close()
 		os.rm(tmp_path) or {}
 		return err
+	}
+	f.flush()
+	$if windows {
+		h := C._get_osfhandle(f.fd)
+		if h != invalid_handle_ptr && h != unsafe { nil } {
+			_ = C.FlushFileBuffers(h)
+		}
 	}
 	f.close()
 	if !replace_file_atomic(tmp_path, path) {
@@ -389,6 +402,8 @@ pub fn copy_file_resumable(src string, dst string, part_path string, on_progress
 	if !os.is_dir(dst_dir) {
 		os.mkdir_all(dst_dir)!
 	}
+	mut src_f := os.open(src)!
+	defer { src_f.close() }
 	total := i64(os.file_size(src))
 	use_part := part_path.len > 0
 	tmp_path := if use_part {
@@ -396,8 +411,12 @@ pub fn copy_file_resumable(src string, dst string, part_path string, on_progress
 	} else {
 		reserve_exclusive_temp(dst_dir, '.atlas_copy')!
 	}
-	mut src_f := os.open(src)!
-	defer { src_f.close() }
+	mut committed := false
+	defer {
+		if !use_part && !committed && os.exists(tmp_path) {
+			os.rm(tmp_path) or {}
+		}
+	}
 	mut src_h := sha256.new()
 	mut buf := []u8{len: 2 * 1024 * 1024} // 2 MB high-throughput streaming buffer
 	mut done := i64(0)
@@ -437,9 +456,13 @@ pub fn copy_file_resumable(src string, dst string, part_path string, on_progress
 	}
 
 	mut dst_f := if resuming {
-		os.open_append(tmp_path)!
+		os.open_append(tmp_path) or {
+			return error('failed to open partial file for append: ${err.msg()}')
+		}
 	} else {
-		os.create(tmp_path)!
+		os.create(tmp_path) or {
+			return error('failed to create temporary file ${tmp_path}: ${err.msg()}')
+		}
 	}
 	for {
 		n := src_f.read(mut buf) or {
@@ -447,7 +470,6 @@ pub fn copy_file_resumable(src string, dst string, part_path string, on_progress
 				break
 			}
 			dst_f.close()
-			if !use_part { os.rm(tmp_path) or {} }
 			return err
 		}
 		if n == 0 {
@@ -456,27 +478,30 @@ pub fn copy_file_resumable(src string, dst string, part_path string, on_progress
 		chunk := unsafe { buf[..n] }
 		dst_f.write(chunk) or {
 			dst_f.close()
-			if !use_part { os.rm(tmp_path) or {} }
 			return err
 		}
 		src_h.write(chunk) or {}
 		done += i64(n)
 		on_progress(done, total)
 	}
+	dst_f.flush()
+	$if windows {
+		h := C._get_osfhandle(dst_f.fd)
+		if h != invalid_handle_ptr && h != unsafe { nil } {
+			_ = C.FlushFileBuffers(h)
+		}
+	}
 	dst_f.close()
 	src_hash := src_h.sum([]).hex()
-	dst_hash := file_sha256(tmp_path) or {
-		if !use_part { os.rm(tmp_path) or {} }
-		return err
-	}
+	dst_hash := file_sha256(tmp_path) or { return err }
 	if src_hash != dst_hash {
 		os.rm(tmp_path) or {}
 		return error('post-copy SHA-256 mismatch for ${dst}')
 	}
 	if !replace_file_atomic(tmp_path, dst) {
-		if !use_part { os.rm(tmp_path) or {} }
 		return error('atomic commit failed moving ${tmp_path} -> ${dst}')
 	}
+	committed = true
 	return src_hash
 }
 

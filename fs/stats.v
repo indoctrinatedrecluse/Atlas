@@ -35,11 +35,19 @@ pub fn scan_dir_stats(root string, max_entries int, max_ms i64) DirStats {
 		}
 		dir := queue[head]
 		head++
-		items := walk_dir_fast(dir) or {
+		rem := entry_limit - visited
+		if rem < 1 {
+			truncated = true
+			break
+		}
+		items, has_more := walk_dir_limited(dir, rem) or {
 			if first {
 				first = false
 			}
 			continue
+		}
+		if has_more {
+			truncated = true
 		}
 		if first {
 			direct_count = items.len

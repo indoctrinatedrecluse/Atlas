@@ -167,7 +167,9 @@ pub fn read_av_meta(path string) ?string {
 	p.run()
 	out := p.stdout_slurp().trim_space()
 	p.wait()
-	if p.code != 0 || out.len == 0 {
+	code := p.code
+	p.close()
+	if code != 0 || out.len == 0 {
 		return none
 	}
 	mut lines := []string{}

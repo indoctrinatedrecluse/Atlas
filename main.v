@@ -80,7 +80,13 @@ fn schedule_tick() {
 		if atlas_app.update_ready_quit {
 			atlas_app.update_ready_quit = false
 			atlas_app.engine.request_stop()
-			atlas_app.engine.wait_for_worker(3000)
+			if !atlas_app.engine.wait_for_worker(3000) {
+				// Worker still mid-transfer: re-arm and retry on the next tick rather than corrupt it.
+				atlas_app.status = 'Background transfer still running — waiting to exit safely...'
+				atlas_app.update_ready_quit = true
+				schedule_tick()
+				return
+			}
 			atlas_app.persist_config()
 			ui.after(0.45, fn () {
 				exit(0)
@@ -138,5 +144,8 @@ fn main() {
 	})
 	schedule_tick()
 	ui.run_window(window_title, 1400, 860, build, on_event)
+	// Normal window close: stop and drain the background worker before persisting state.
+	atlas_app.engine.request_stop()
+	atlas_app.engine.wait_for_worker(3000)
 	atlas_app.persist_config()
 }

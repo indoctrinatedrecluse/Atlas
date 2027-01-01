@@ -36,3 +36,28 @@ fn test_toml_config_roundtrip_and_corruption_fallback() {
 	assert bad.last_mode == 'spatial'
 	assert bad.use_trash == true
 }
+
+fn test_legacy_single_occurrence_keys_are_migrated() {
+	tmp := os.join_path(os.temp_dir(), 'atlas_legacy_cfg_${os.getpid()}.toml')
+	defer { os.rm(tmp) or {} }
+	os.write_file(tmp, 'high_contrast = true
+theme_accent = cyan
+last_mode = browser
+tab = "C:/left|D:/right|Work"
+recent = "C:/recent_dir"
+layout = "Dev|C:/a|D:/b|browser"
+fview = "c:/my docs|0|name|asc"
+')!
+	cfg := load_config(tmp)
+	assert cfg.high_contrast == true
+	assert cfg.theme_accent == 'cyan'
+	assert cfg.last_mode == 'browser'
+	assert cfg.saved_tabs.len == 1
+	assert cfg.saved_tabs[0] == 'C:/left|D:/right|Work'
+	assert cfg.recent_dirs.len == 1
+	assert cfg.recent_dirs[0] == 'C:/recent_dir'
+	assert cfg.named_layouts.len == 1
+	assert cfg.named_layouts[0] == 'Dev|C:/a|D:/b|browser'
+	assert cfg.folder_views.len == 1
+	assert cfg.folder_views[0] == 'c:/my docs|0|name|asc'
+}

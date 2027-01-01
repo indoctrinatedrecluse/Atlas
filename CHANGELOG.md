@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2027-01-01
+
+### Added
+- **Crash / power-cut resumable transfer journal (`ops/journal.v`):**
+  - Persists live `copy`, `move`, `copy_dir`, `move_dir`, `zip`, and `unzip` tasks atomically at `.atlas/transfer_journal.json` with mutex protection (`journal_mu`) and startup detection.
+  - File `copy` and `move` resume from `.atlas_part` only after verifying the prefix SHA-256 matches the source; `move` records `copy_verified` + hash before deleting the source to prevent split-brain data loss.
+  - `move_dir` resume re-verifies source and destination file/byte totals before removing the source directory.
+  - Asynchronous `RESUME` and `DISCARD` recovery banner in the Operations Centre (drained cleanly in `tick()`).
+- **Staged, transactional recursive directory copy & overwrite backup:** `copy_dir_staged_replace()` copies into a unique sibling staging dir, verifies file count + bytes, backs up any existing destination before commit, rolls back on failure, and surfaces cleanup errors separately.
+- **Explicit `JobStatus.partial`, `OperationPlan`, `RecoveryIssue`, and `OperationResult`:** cross-volume move fallback reports `PARTIAL` (never misleading `DONE` or `FAILED`) when a verified destination copy exists but source deletion fails.
+- **Async worker shutdown barrier:** cooperative `request_stop()` and `wait_for_worker(timeout_ms)` called on both update-quit (re-arming if mid-transfer) and normal window close.
+- **Windows integration & safety test suite:** expanded to 15 tests covering NTFS junction reparse-point safety, exclusive temps, atomic overwrite, resumable `.atlas_part` (valid & corrupt), staged dir copy rollback, partial move, strict undo rollback, archive trust boundaries, journal resume, worker shutdown, and TOML config parsing.
+
+### Changed
+- **Real TOML config parser (`app/config.v`):** switched to V's built-in `toml` parser with `is_legacy_config()` migration for pre-`v1.3` flat key-value configs and durable atomic saves.
+- **Exclusive temp files & durability (`fs/local.v`):** replaced PID-only temp names with Win32 `CREATE_NEW` exclusive sibling temp files (`reserve_exclusive_temp_with_ext`) and `FlushFileBuffers()` before `MoveFileExW` atomic replace in both `write_file_atomic()` and `copy_file_resumable()`.
+- **Hardened archive extraction & staging (`fs/archive.v`):** `bsdtar -tvf` preflight rejects traversal (`..`), absolute/UNC paths, colons (drive/ADS), reserved DOS names, trailing dots/spaces, control chars, symlinks, hardlinks, devices, and FIFOs; post-extract `verify_staged_tree()` guards against TOCTOU swaps; `move_tree_into_ex()` refuses pre-existing symlink destinations and skips overwriting rollback on pre-existing files; zip creation stages exclusively with a `.zip` suffix.
+- Cached `FindFirstFileExW`/`FindNextFileW`/`FindClose` pointers in `fs/win_walk.v`, `strings.Builder` + 32-dir LRU bound in `fs/watcher.v`, SQLite `ROLLBACK` on batch upsert errors, detached child-process handle cleanup (`spawn_detached()` + `p.close()`), and live progress reporting on cross-volume move fallbacks.
+
+### Fixed
+- Zip/unzip now use `upsert_journal_entry()` / `remove_journal_entry()` instead of overwriting or discarding unrelated pending transfers in the journal.
+- Failed queued `copy`, `move`, `copy_dir`, and `move_dir` jobs now mark their journal entry `'failed'` instead of leaving stale `'in_progress'` banners on next launch.
+- `resume_journal()` preserves the journal file when entries are terminally `'failed'` so diagnostic `error_msg` details remain inspectable until discarded.
+- Switching from `--demo` to `LocalFS` now initializes `engine.journal_path` and refreshes `journal_pending`.
+- `inspect_archive_verbose_line()` preserves multi-word filenames containing spaces on `< 9`-column locale outputs.
+- Observable undo/redo rollback: replaced silent `provider.rename(...) or {}` with structured `RecoveryIssue` reporting exposed via `engine.recovery_issues()` and the Operations recovery banner.
+
 ## [1.2.1] - 2027-01-01
 
 ### Changed
@@ -155,7 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.0.5...v1.1.0

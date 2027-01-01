@@ -1,15 +1,21 @@
 module fs
 
+import strings
+
+const watcher_max_snapshots = 32
+
 // DirWatcher performs lightweight reconciliation snapshots for visible directories
 // using single-pass Win32 FindFirstFileExW (zero per-file stat syscalls on ticks!).
 pub struct DirWatcher {
 mut:
 	snapshots map[string]string
+	order     []string
 }
 
 pub fn new_watcher() DirWatcher {
 	return DirWatcher{
 		snapshots: map[string]string{}
+		order:     []string{}
 	}
 }
 
@@ -19,11 +25,12 @@ fn dir_fingerprint(path string) string {
 	sorted.sort_with_compare(fn (a &FastDirItem, b &FastDirItem) int {
 		return if a.name < b.name { -1 } else if a.name > b.name { 1 } else { 0 }
 	})
-	mut total := '${sorted.len}|${if has_more { '+' } else { '=' }}|'
+	mut total := strings.new_builder(1024)
+	total.write_string('${sorted.len}|${if has_more { '+' } else { '=' }}|')
 	for it in sorted {
-		total += '${it.name}:${it.size}:${it.modified};'
+		total.write_string('${it.name}:${it.size}:${it.modified};')
 	}
-	return total
+	return total.str()
 }
 
 // check_changed returns true if a watched local directory's contents changed since last check.
@@ -42,6 +49,12 @@ pub fn (mut w DirWatcher) check_changed(path string) bool {
 		}
 		return false
 	}
+	if w.snapshots.len >= watcher_max_snapshots && w.order.len > 0 {
+		oldest := w.order[0]
+		w.order = w.order[1..].clone()
+		w.snapshots.delete(oldest)
+	}
 	w.snapshots[path] = fp
+	w.order << path
 	return false
 }

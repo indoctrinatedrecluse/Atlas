@@ -25,15 +25,27 @@ pub fn resolve_tar() ?string {
 	return none
 }
 
+fn is_windows_reserved_name(seg string) bool {
+	base := seg.all_before('.').to_upper()
+	if base in ['CON', 'PRN', 'AUX', 'NUL'] {
+		return true
+	}
+	if base.len == 4 && (base.starts_with('COM') || base.starts_with('LPT')) {
+		last := base[3]
+		return last >= `1` && last <= `9`
+	}
+	return false
+}
+
 // validate_archive_entry_path enforces a strict extraction trust boundary:
 // rejects control chars/newlines, absolute paths, Windows drive letters, UNC paths,
-// and any `..` path-traversal segment.
+// NTFS ADS colons, trailing dots/spaces, reserved device names, and `..` traversal.
 pub fn validate_archive_entry_path(raw string) !string {
 	if raw.len == 0 {
 		return error('empty archive entry path')
 	}
 	for ch in raw.bytes() {
-		if ch == 0 || ch == `\n` || ch == `\r` {
+		if ch < 0x20 || ch == 0x7f {
 			return error('ambiguous control/newline character in archive entry')
 		}
 	}
@@ -41,15 +53,25 @@ pub fn validate_archive_entry_path(raw string) !string {
 	if norm_entry.starts_with('/') || norm_entry.starts_with('//') {
 		return error('rejected absolute archive entry: ${raw}')
 	}
-	if norm_entry.len >= 2 && norm_entry[1] == `:` {
-		return error('rejected drive-prefixed archive entry: ${raw}')
+	if norm_entry.contains(':') {
+		return error('rejected colon-prefixed archive entry (drive/ADS): ${raw}')
 	}
-	for seg in norm_entry.split('/') {
+	trimmed := norm_entry.trim_right('/')
+	for seg in trimmed.split('/') {
+		if seg.len == 0 {
+			continue
+		}
 		if seg == '..' {
 			return error('rejected path-traversal archive entry: ${raw}')
 		}
+		if seg.ends_with(' ') || seg.ends_with('.') {
+			return error('rejected trailing dot/space archive entry: ${raw}')
+		}
+		if is_windows_reserved_name(seg) {
+			return error('rejected Windows reserved device name in archive entry: ${raw}')
+		}
 	}
-	return norm_entry.trim_right('/')
+	return trimmed
 }
 
 // inspect_archive_verbose_line checks one `tar -tvf` line for unsafe entry types
@@ -74,11 +96,32 @@ pub fn inspect_archive_verbose_line(line string) !string {
 	// Strip arrow targets if present (defensive) and locate the path column (field 9+ or after timestamp).
 	mut parts := t.fields()
 	if parts.len < 9 {
-		// bsdtar on Windows sometimes prints 8+ fields depending on locale; grab last non-empty token.
+		// bsdtar on Windows/locales can omit owner/group columns; validate every
+		// non-timestamp token so traversal in any earlier path token is caught.
 		if parts.len < 2 {
 			return error('malformed archive listing line: ${t}')
 		}
-		return validate_archive_entry_path(parts[parts.len - 1])
+		mut name_parts := []string{}
+		mut saw_time := false
+		for tok in parts[1..] {
+			digits_only := tok.replace(':', '').bytes().all(it >= `0` && it <= `9`)
+			if !saw_time && tok.contains(':') && digits_only && tok.len >= 4 && tok.len <= 5 {
+				saw_time = true
+				continue
+			}
+			v := validate_archive_entry_path(tok) or {
+				return error('unsafe archive entry token "${tok}": ${err.msg()}')
+			}
+			if saw_time && v.len > 0 {
+				name_parts << v
+			} else if !saw_time && v.len > 0 {
+				name_parts = [v]
+			}
+		}
+		if name_parts.len == 0 {
+			return error('malformed archive listing line: ${t}')
+		}
+		return validate_archive_entry_path(name_parts.join(' '))
 	}
 	path_guess := parts[8..].join(' ')
 	return validate_archive_entry_path(path_guess)
@@ -191,24 +234,114 @@ fn verify_no_symlinks_recursive(dir string) ! {
 	}
 }
 
-fn move_tree_into(src_dir string, dst_dir string) !int {
+// verify_staged_tree validates the actual extracted tree against the same trust
+// boundary as the preflight listing (defends against archive swap TOCTOU races).
+fn verify_staged_tree(dir string, rel_prefix string) ! {
+	for name in os.ls(dir) or { return error('failed to read staging dir: ${err.msg()}') } {
+		full := os.join_path(dir, name)
+		rel := if rel_prefix.len > 0 { '${rel_prefix}/${name}' } else { name }
+		_ = validate_archive_entry_path(rel) or {
+			return error('unsafe extracted entry: ${err.msg()}')
+		}
+		if os.is_link(full) {
+			return error('extracted archive unexpectedly contained symlink: ${rel}')
+		}
+		if os.is_dir(full) {
+			verify_staged_tree(full, rel)!
+		} else if !os.is_file(full) {
+			return error('extracted archive contained non-regular entry: ${rel}')
+		}
+	}
+}
+
+struct MoveUndo {
+mut:
+	created_files []string
+	created_dirs  []string
+}
+
+fn move_tree_into_ex(src_dir string, dst_dir string, mut undo MoveUndo) !int {
+	if os.is_link(dst_dir) {
+		return error('refusing to extract into symlink destination: ${dst_dir}')
+	}
 	if !os.is_dir(dst_dir) {
 		os.mkdir_all(dst_dir)!
+		undo.created_dirs << dst_dir
 	}
 	mut moved := 0
 	for name in os.ls(src_dir) or { return error('failed to read staging dir: ${err.msg()}') } {
 		sp := os.join_path(src_dir, name)
 		dp := os.join_path(dst_dir, name)
-		if os.is_dir(sp) && !os.is_link(sp) {
-			moved += move_tree_into(sp, dp)!
+		if os.is_link(sp) {
+			return error('refusing to move symlink out of staging dir: ${name}')
+		}
+		if os.is_link(dp) {
+			return error('refusing to overwrite pre-existing symlink at destination: ${dp}')
+		}
+		if os.is_dir(sp) {
+			moved += move_tree_into_ex(sp, dp, mut undo)!
 		} else {
+			existed := os.exists(dp) || os.is_link(dp)
 			if !replace_file_atomic(sp, dp) {
 				return error('failed to commit extracted file ${name} -> ${dp}')
+			}
+			if !existed {
+				undo.created_files << dp
 			}
 			moved++
 		}
 	}
 	return moved
+}
+
+fn rollback_move_undo(mut undo MoveUndo) []string {
+	mut issues := []string{}
+	for i := undo.created_files.len - 1; i >= 0; i-- {
+		p := undo.created_files[i]
+		if os.exists(p) {
+			os.rm(p) or { issues << '${p}: ${err.msg()}' }
+		}
+	}
+	for i := undo.created_dirs.len - 1; i >= 0; i-- {
+		d := undo.created_dirs[i]
+		if os.is_dir(d) {
+			os.rmdir(d) or {
+				if os.ls(d) or { []string{} }.len > 0 {
+					// non-empty dir left behind by failed rollback is worth reporting
+					issues << '${d}: ${err.msg()}'
+				}
+			}
+		}
+	}
+	return issues
+}
+
+fn move_tree_into(src_dir string, dst_dir string) !int {
+	mut undo := MoveUndo{}
+	moved := move_tree_into_ex(src_dir, dst_dir, mut undo) or {
+		orig := err.msg()
+		issues := rollback_move_undo(mut undo)
+		if issues.len > 0 {
+			return error('${orig} (rollback incomplete: ${issues.join('; ')})')
+		}
+		return error(orig)
+	}
+	return moved
+}
+
+fn cleanup_stage_dir(stage_dir string) string {
+	if os.is_dir(stage_dir) {
+		os.rmdir_all(stage_dir) or { return err.msg() }
+	}
+	return ''
+}
+
+fn stage_cleanup_suffix(stage_dir string) string {
+	cl := cleanup_stage_dir(stage_dir)
+	if cl.len > 0 {
+		return ' (staging cleanup failed: ${cl})'
+	}
+	return ''
 }
 
 // extract_archive safely validates and extracts an archive via a staging directory
@@ -220,23 +353,14 @@ pub fn extract_archive(archive_path string, dst_dir string) ! {
 pub fn extract_archive_safe(archive_path string, dst_dir string) !int {
 	// 1. Pre-flight trust boundary inspection (rejects .., absolute paths, symlinks, hardlinks, devices).
 	_ = inspect_archive_safety(archive_path)!
-	if !os.is_dir(dst_dir) {
-		os.mkdir_all(dst_dir)!
-	}
 	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	stage_parent := os.dir(dst_dir.trim_right('/').trim_right('\\'))
-	stage_dir := domain.normalize_join(if stage_parent.len > 0 { stage_parent } else { dst_dir }, '.__atlas_ext_${os.getpid()}_${time.now().unix_nano()}_${rand.hex(6)}')
-	os.mkdir_all(stage_dir)!
-	mut cleanup_ok := true
-	mut cleanup_err := ''
-	defer {
-		if os.is_dir(stage_dir) {
-			os.rmdir_all(stage_dir) or {
-				cleanup_ok = false
-				cleanup_err = err.msg()
-			}
-		}
+	stage_base := if stage_parent.len > 0 { stage_parent } else { dst_dir }
+	if !os.is_dir(stage_base) {
+		os.mkdir_all(stage_base) or { return error('failed to create staging parent: ${err.msg()}') }
 	}
+	stage_dir := domain.normalize_join(stage_base, '.__atlas_ext_${os.getpid()}_${time.now().unix_nano()}_${rand.hex(6)}')
+	os.mkdir_all(stage_dir) or { return error('failed to create staging dir: ${err.msg()}') }
 
 	mut proc := os.new_process(tar_bin)
 	proc.create_no_window = true
@@ -245,24 +369,27 @@ pub fn extract_archive_safe(archive_path string, dst_dir string) !int {
 	proc.run()
 	err_txt := proc.stderr_slurp()
 	proc.wait()
+	code := proc.code
 	proc.close()
-	if proc.code != 0 {
+	if code != 0 {
 		msg := 'archive extraction failed: ${err_txt.trim_space()}'
-		if !cleanup_ok {
-			return error('${msg} (cleanup failed: ${cleanup_err})')
-		}
-		return error(msg)
+		return error('${msg}${stage_cleanup_suffix(stage_dir)}')
 	}
-	// 2. Post-extract belt-and-suspenders symlink check.
+	// 2. Post-extract belt-and-suspenders containment checks.
 	verify_no_symlinks_recursive(stage_dir) or {
-		msg := err.msg()
-		if !cleanup_ok {
-			return error('${msg} (cleanup failed: ${cleanup_err})')
-		}
-		return error(msg)
+		return error('${err.msg()}${stage_cleanup_suffix(stage_dir)}')
 	}
-	// 3. Commit validated files into dst_dir cleanly.
-	count := move_tree_into(stage_dir, dst_dir)!
+	verify_staged_tree(stage_dir, '') or {
+		return error('${err.msg()}${stage_cleanup_suffix(stage_dir)}')
+	}
+	// 3. Commit validated files into dst_dir cleanly (rolls back on failure).
+	count := move_tree_into(stage_dir, dst_dir) or {
+		return error('${err.msg()}${stage_cleanup_suffix(stage_dir)}')
+	}
+	cl := cleanup_stage_dir(stage_dir)
+	if cl.len > 0 {
+		return error('extracted ${count} file(s) but staging cleanup failed: ${cl}')
+	}
 	return count
 }
 
@@ -274,10 +401,8 @@ pub fn create_zip_archive(base_dir string, rel_names []string, out_zip string) !
 	}
 	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	out_dir := os.dir(out_zip)
-	tmp_zip := reserve_exclusive_temp(out_dir, '.atlas_zip')!
-	// bsdtar -a detects format from file extension — give the staging file a .zip suffix.
-	staged_zip := '${tmp_zip}.zip'
-	os.rm(tmp_zip) or {}
+	// Reserve the final staging path exclusively (with .zip suffix so bsdtar -a picks ZIP).
+	staged_zip := reserve_exclusive_temp_with_ext(out_dir, '.atlas_zip', '.zip')!
 
 	mut args := ['-a', '-cf', staged_zip, '-C', base_dir]
 	for n in rel_names {

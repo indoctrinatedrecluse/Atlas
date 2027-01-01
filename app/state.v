@@ -340,6 +340,11 @@ pub mut:
 	drag_active      bool
 	journal_pending  int
 	journal_resuming bool
+	journal_resume_ready     bool
+	journal_resume_completed int
+	journal_resume_skipped   int
+	journal_resume_failed    int
+	recovery_issues  []ops.RecoveryIssue
 }
 
 fn build_quick_dirs(demo bool, provider domain.FileSystemProvider) []domain.Bookmark {
@@ -750,6 +755,8 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 		os.mkdir_all(db_dir) or {}
 		s.init_index(os.join_path(db_dir, 'atlas.db'))
 		s.start_async_index()
+		s.engine.journal_path = ops.default_journal_path()
+		s.journal_pending = ops.load_journal(s.engine.journal_path).pending_count()
 		s.status = 'Switched to LocalFS live disk (${start}).'
 	}
 	s.plugins = fs.probe_system_capabilities(s.idx.has_fts5)
@@ -1936,7 +1943,30 @@ pub fn (mut s AppState) tick() bool {
 	} else if s.av_pending_ready {
 		s.av_pending_ready = false
 	}
+	got_journal_resume := s.journal_resume_ready
+	mut jr_completed := 0
+	mut jr_skipped := 0
+	mut jr_failed := 0
+	if got_journal_resume {
+		jr_completed = s.journal_resume_completed
+		jr_skipped = s.journal_resume_skipped
+		jr_failed = s.journal_resume_failed
+		s.journal_resume_ready = false
+	}
 	s.scan_mu.unlock()
+	if got_journal_resume {
+		s.journal_resuming = false
+		s.journal_pending = ops.load_journal(ops.default_journal_path()).pending_count()
+		s.reload_both()
+		if jr_failed > 0 {
+			s.status = 'Resumed ${jr_completed}, skipped ${jr_skipped}, failed ${jr_failed}.'
+			s.push_toast('RESUME: ${jr_completed} OK / ${jr_failed} ERR', 'amber')
+		} else {
+			s.status = 'Resumed ${jr_completed} transfer(s) (${jr_skipped} already done).'
+			s.push_toast('RESUMED ${jr_completed} TRANSFER(S)', 'green')
+		}
+		changed = true
+	}
 	if got_bg_toast && bg_toast_msg.len > 0 {
 		if bg_toast_undo {
 			s.push_toast_undo(bg_toast_msg, bg_toast_color)
@@ -2156,10 +2186,18 @@ pub fn (mut s AppState) tick() bool {
 		}
 		changed = true
 	}
+	s.recovery_issues = s.engine.recovery_issues()
 	if s.engine.consume_dirty_ui() {
 		s.reload_both()
 		if !s.engine.is_busy() {
 			s.status = 'Background queue finished — panes refreshed.'
+			if !s.using_demo {
+				jp := ops.load_journal(ops.default_journal_path()).pending_count()
+				if jp != s.journal_pending {
+					s.journal_pending = jp
+					changed = true
+				}
+			}
 		}
 		changed = true
 	}

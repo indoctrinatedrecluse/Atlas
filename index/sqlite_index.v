@@ -85,7 +85,10 @@ pub fn (mut idx SQLiteIndex) upsert_batch(entries []domain.Entry) !int {
 	idx.db.exec('BEGIN TRANSACTION;')!
 	mut count := 0
 	for entry in entries {
-		idx.upsert(entry) or { continue }
+		idx.upsert(entry) or {
+			idx.db.exec('ROLLBACK;') or {}
+			return error('index batch upsert failed for ${entry.path}: ${err.msg()}')
+		}
 		count++
 	}
 	idx.db.exec('COMMIT;') or {

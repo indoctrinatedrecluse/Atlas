@@ -40,8 +40,7 @@ pub fn open_terminal_at(dir string) !string {
 	target := raw.replace('/', '\\')
 	$if windows {
 		bin, label := find_terminal()!
-		mut p := os.new_process(bin)
-		match label {
+		args := match label {
 			'Windows Terminal' {
 				// Avoid trailing-backslash quote edge case on drive roots like C:\
 				safe_dir := if target.len == 3 && target[1] == `:` && target[2] == `\\` {
@@ -49,17 +48,17 @@ pub fn open_terminal_at(dir string) !string {
 				} else {
 					target.trim_right('\\')
 				}
-				p.set_args(['-d', safe_dir])
+				['-d', safe_dir]
 			}
 			'PowerShell' {
-				p.set_args(['-NoExit', '-Command', "Set-Location -LiteralPath '${target.replace("'", "''")}'"])
+				['-NoExit', '-Command', "Set-Location -LiteralPath '${target.replace("'", "''")}'"]
 			}
 			else {
 				// Command Prompt fallback
-				p.set_args(['/K', 'cd', '/d', target])
+				['/K', 'cd', '/d', target]
 			}
 		}
-		p.run()
+		spawn_detached(bin, args)
 		return 'Launched ${label} at ${target}'
 	} $else {
 		return error('external terminal launch not yet wired on this platform')

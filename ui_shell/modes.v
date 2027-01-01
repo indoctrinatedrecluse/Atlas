@@ -805,13 +805,13 @@ pub fn build_operations_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.
 
 	// Optional crash-recovery / rollback warning banner
 	mut body_y := kpi_y + kpi_h + 10.0
-	if state.journal_pending > 0 || state.engine.last_recovery_issues.len > 0 {
+	if state.journal_pending > 0 || state.recovery_issues.len > 0 {
 		ban_h := 34.0
-		ban_col := if state.engine.last_recovery_issues.len > 0 { p.red } else { p.amber }
+		ban_col := if state.recovery_issues.len > 0 { p.red } else { p.amber }
 		ban_msg := if state.journal_pending > 0 {
 			'INTERRUPTED JOURNAL: ${state.journal_pending} unfinished transfer(s) — resume safely with SHA-256 verification'
 		} else {
-			'RECOVERY NEEDED: ${state.engine.last_recovery_issues.len} path(s) require attention (see Audit Log)'
+			'RECOVERY NEEDED: ${state.recovery_issues.len} path(s) require attention (see Audit Log)'
 		}
 		mut ban_kids := [
 			ui.view('op_ban_bar', ui.rect(0, 0, 3, ban_h), box_flat(ban_col, 2), []ui.Element{}),

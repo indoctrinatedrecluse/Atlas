@@ -90,3 +90,47 @@ fn test_staged_zip_and_safe_extract_roundtrip() {
 	assert count == 1
 	assert os.read_file(os.join_path(out_dir, 'alpha.txt'))! == 'hello atlas'
 }
+
+fn test_copy_missing_source_leaves_no_temp_files() {
+	dir := os.join_path(os.temp_dir(), 'atlas_copy_leak_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+
+	missing := os.join_path(dir, 'does_not_exist.bin')
+	dst := os.join_path(dir, 'dst.bin')
+	if _ := copy_file_resumable(missing, dst, '', fn (_ i64, _ i64) {}) {
+		assert false, 'expected missing-source copy to fail'
+	}
+	leftovers := os.ls(dir) or { []string{} }
+	assert leftovers.len == 0
+	assert !os.exists(dst)
+}
+
+fn test_archive_validation_rejects_windows_hazards() {
+	for bad in ['CON', 'folder/NUL.txt', 'a/COM1.log', 'trailing.', 'trailing ', 'ads.txt:stream',
+		'folder/sub
+file.txt', 'ab.txt'] {
+		if _ := validate_archive_entry_path(bad) {
+			assert false, 'expected rejection for ${bad}'
+		}
+	}
+	// Legitimate names that merely contain reserved prefixes/dots are still allowed.
+	assert validate_archive_entry_path('folder/console.txt')! == 'folder/console.txt'
+	assert validate_archive_entry_path('a..b/notes.txt')! == 'a..b/notes.txt'
+}
+
+fn test_zip_creation_leaves_no_reserved_staging_orphans() {
+	dir := os.join_path(os.temp_dir(), 'atlas_zip_orphan_${os.getpid()}')
+	src_dir := os.join_path(dir, 'src')
+	os.mkdir_all(src_dir)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(src_dir, 'one.txt'), '1')!
+	zip_path := os.join_path(dir, 'out.zip')
+	create_zip_archive(src_dir, ['one.txt'], zip_path)!
+	os.write_file(os.join_path(src_dir, 'two.txt'), '2')!
+	create_zip_archive(src_dir, ['two.txt'], zip_path)!
+	assert os.exists(zip_path)
+	for name in os.ls(dir) or { []string{} } {
+		assert !name.starts_with('.atlas_zip'), 'orphaned zip staging file: ${name}'
+	}
+}

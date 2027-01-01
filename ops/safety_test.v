@@ -153,3 +153,107 @@ fn test_transfer_journal_resume_copy_move_and_zip() {
 	assert os.exists(zip_out)
 	assert !os.exists(jpath) // auto-cleaned when all entries complete!
 }
+
+fn test_staged_dir_copy_overwrite_swaps_existing_destination() {
+	dir := os.join_path(os.temp_dir(), 'atlas_dir_overwrite_${os.getpid()}')
+	src := os.join_path(dir, 'src')
+	dst := os.join_path(dir, 'dst')
+	os.mkdir_all(src)!
+	os.mkdir_all(dst)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(src, 'new.txt'), 'fresh')!
+	os.write_file(os.join_path(dst, 'old.txt'), 'stale')!
+
+	mut local := fs.new_local_fs()
+	local.use_trash = false
+	mut prov := domain.FileSystemProvider(local)
+	rep := copy_dir_staged_replace(mut prov, src, dst, true)!
+	assert rep.copied == 1
+	assert rep.cleanup_error.len == 0
+	assert os.read_file(os.join_path(dst, 'new.txt'))! == 'fresh'
+	assert !os.exists(os.join_path(dst, 'old.txt'))
+	for name in os.ls(dir) or { []string{} } {
+		assert !name.starts_with('.__atlas_'), 'leftover internal dir: ${name}'
+	}
+	// Without replace_existing the existing destination is still rejected safely.
+	if _ := copy_dir_staged_replace(mut prov, src, dst, false) {
+		assert false, 'expected existing destination rejection'
+	}
+	assert os.read_file(os.join_path(dst, 'new.txt'))! == 'fresh'
+}
+
+fn test_journal_failed_entries_clear_pending_and_unverified_move_fails() {
+	dir := os.join_path(os.temp_dir(), 'atlas_journal_fail_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	jpath := os.join_path(dir, 'journal.json')
+	ghost_src := os.join_path(dir, 'ghost.txt')
+	unverified_dst := os.join_path(dir, 'unverified_dst.txt')
+	os.write_file(unverified_dst, 'some-other-content')!
+
+	mut entries := [
+		JournalEntry{
+			kind:     'copy'
+			src_path: ghost_src
+			dst_path: os.join_path(dir, 'ghost_copy.txt')
+		},
+		JournalEntry{
+			kind:     'move'
+			src_path: ghost_src
+			dst_path: unverified_dst
+		},
+	]
+	record_transfer_batch(jpath, mut entries)!
+	rep := resume_journal(jpath, fn (_ int, _ int, _ string) {})
+	assert rep.failed == 2
+	assert rep.completed == 0
+	assert os.exists(unverified_dst)
+	assert os.read_file(unverified_dst)! == 'some-other-content'
+	// Failed entries are terminal and must not keep the recovery banner alive forever,
+	// while the journal file stays on disk so diagnostics remain inspectable until discarded.
+	assert os.exists(jpath)
+	failed_j := load_journal(jpath)
+	assert failed_j.pending_count() == 0
+	assert failed_j.entries.len == 2
+	assert failed_j.entries[0].status == 'failed'
+	assert failed_j.entries[1].status == 'failed'
+}
+
+fn test_journal_resume_directory_entries() {
+	dir := os.join_path(os.temp_dir(), 'atlas_journal_dir_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	jpath := os.join_path(dir, 'journal.json')
+	src_copy := os.join_path(dir, 'src_copy')
+	src_move := os.join_path(dir, 'src_move')
+	dst_copy := os.join_path(dir, 'dst_copy')
+	dst_move := os.join_path(dir, 'dst_move')
+	os.mkdir_all(src_copy)!
+	os.mkdir_all(src_move)!
+	os.mkdir_all(dst_move)!
+	os.write_file(os.join_path(src_copy, 'a.txt'), 'copy-dir')!
+	os.write_file(os.join_path(src_move, 'b.txt'), 'move-dir')!
+	os.write_file(os.join_path(dst_move, 'b.txt'), 'move-dir')!
+
+	mut entries := [
+		JournalEntry{
+			kind:     'copy_dir'
+			src_path: src_copy
+			dst_path: dst_copy
+		},
+		JournalEntry{
+			kind:     'move_dir'
+			src_path: src_move
+			dst_path: dst_move
+			status:   'copy_verified'
+		},
+	]
+	record_transfer_batch(jpath, mut entries)!
+	rep := resume_journal(jpath, fn (_ int, _ int, _ string) {})
+	assert rep.failed == 0
+	assert rep.completed == 2
+	assert os.read_file(os.join_path(dst_copy, 'a.txt'))! == 'copy-dir'
+	assert os.read_file(os.join_path(dst_move, 'b.txt'))! == 'move-dir'
+	assert !os.exists(src_move)
+	assert !os.exists(jpath)
+}

@@ -73,23 +73,30 @@ pub fn walk_dir_fast(dir string) ![]FastDirItem {
 	return items
 }
 
+__global g_find_file_init = false
+__global g_find_first_ex_w = voidptr(unsafe { nil })
+__global g_find_next_w = voidptr(unsafe { nil })
+__global g_find_close_w = voidptr(unsafe { nil })
+
 // walk_dir_limited returns up to `max_items` entries (0 = unlimited) plus whether more exist.
 // Enables instant first-paint streaming for giant 50K+ file folders!
 pub fn walk_dir_limited(dir string, max_items int) !([]FastDirItem, bool) {
 	$if windows {
-		k32 := C.LoadLibraryA(c'kernel32.dll')
-		if k32 == unsafe { nil } {
-			return error('failed to load kernel32.dll')
+		if !g_find_file_init {
+			g_find_file_init = true
+			k32 := C.LoadLibraryA(c'kernel32.dll')
+			if k32 != unsafe { nil } {
+				g_find_first_ex_w = C.GetProcAddress(k32, c'FindFirstFileExW')
+				g_find_next_w = C.GetProcAddress(k32, c'FindNextFileW')
+				g_find_close_w = C.GetProcAddress(k32, c'FindClose')
+			}
 		}
-		p_first := C.GetProcAddress(k32, c'FindFirstFileExW')
-		p_next := C.GetProcAddress(k32, c'FindNextFileW')
-		p_close := C.GetProcAddress(k32, c'FindClose')
-		if p_first == unsafe { nil } || p_next == unsafe { nil } || p_close == unsafe { nil } {
+		if g_find_first_ex_w == unsafe { nil } || g_find_next_w == unsafe { nil } || g_find_close_w == unsafe { nil } {
 			return error('FindFirstFileExW API unavailable')
 		}
-		find_first := unsafe { FnFindFirstFileExW(p_first) }
-		find_next := unsafe { FnFindNextFileW(p_next) }
-		find_close := unsafe { FnFindClose(p_close) }
+		find_first := unsafe { FnFindFirstFileExW(g_find_first_ex_w) }
+		find_next := unsafe { FnFindNextFileW(g_find_next_w) }
+		find_close := unsafe { FnFindClose(g_find_close_w) }
 
 		mut clean := dir.replace('/', '\\').trim_right('\\')
 		if clean.len == 2 && clean[1] == `:` {

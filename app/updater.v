@@ -4,7 +4,7 @@ import json2
 import os
 import fs
 
-pub const app_version = '1.2.1'
+pub const app_version = '1.3.0'
 
 pub struct UpdateManifest {
 pub:
@@ -274,8 +274,12 @@ pub fn launch_silent_installer(setup_exe_path string, install_dir string) ! {
 	if !os.exists(setup_exe_path) {
 		return error('verified installer missing: ${setup_exe_path}')
 	}
-	mut p := os.new_process(setup_exe_path)
-	p.set_args(['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/CLOSEAPPLICATIONS',
-		'/FORCECLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/DIR=${install_dir.replace('/', '\\')}'])
-	p.run()
+	spawn fn [setup_exe_path, install_dir] () {
+		mut p := os.new_process(setup_exe_path)
+		p.set_args(['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/CLOSEAPPLICATIONS',
+			'/FORCECLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/DIR=${install_dir.replace('/', '\\')}'])
+		p.run()
+		p.wait()
+		p.close()
+	}()
 }

@@ -231,6 +231,9 @@ pub fn (mut e OperationEngine) run_job_by_id(job_id int, mut provider domain.Fil
 		}
 	}
 	mut job := if idx >= 0 { e.jobs[idx] } else { OperationJob{} }
+	if idx >= 0 {
+		e.last_recovery_issues = []RecoveryIssue{}
+	}
 	e.mu.unlock()
 	if idx < 0 {
 		return none
@@ -289,16 +292,40 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 				return job
 			}
 			if src_stat.kind == .dir {
-				rep := copy_dir_staged(mut provider, job.src_path, target) or {
+				use_dir_journal := e.journal_path.len > 0 && (provider is fs.LocalFS)
+				if use_dir_journal {
+					upsert_journal_entry(e.journal_path, JournalEntry{
+						kind:     'copy_dir'
+						src_path: job.src_path
+						dst_path: target
+						status:   'in_progress'
+					})
+				}
+				rep := copy_dir_staged_replace(mut provider, job.src_path, target, job.policy == .overwrite) or {
+					if use_dir_journal {
+						upsert_journal_entry(e.journal_path, JournalEntry{
+							kind:      'copy_dir'
+							src_path:  job.src_path
+							dst_path:  target
+							status:    'failed'
+							error_msg: err.msg()
+						})
+					}
 					job = fail_job(job, err.msg())
 					e.commit_job(idx, job, '#${job.id} FAIL COPY DIR ${job.src_path}: ${err.msg()}')
 					return job
 				}
+				if use_dir_journal {
+					remove_journal_entry(e.journal_path, 'copy_dir', job.src_path, target)
+				}
 				job.dst_path = target
-				msg := if rep.skipped_links > 0 {
+				mut msg := if rep.skipped_links > 0 {
 					'Copied ${rep.copied} files (${rep.skipped_links} symlinks skipped)'
 				} else {
 					'Copied & verified dir (${rep.copied} files)'
+				}
+				if rep.cleanup_error.len > 0 {
+					msg = '${msg} (old destination cleanup pending: ${rep.cleanup_error})'
 				}
 				job = complete_job(job, msg)
 				e.push_activity('Copied', target.all_after_last('/'), '${rep.copied} files', .copy)
@@ -326,6 +353,16 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							eng_ref.mu.unlock()
 						}
 					}) or {
+						if e.journal_path.len > 0 {
+							upsert_journal_entry(e.journal_path, JournalEntry{
+								kind:      'copy'
+								src_path:  job.src_path
+								dst_path:  target
+								part_path: part_p
+								status:    'failed'
+								error_msg: err.msg()
+							})
+						}
 						job = fail_job(job, err.msg())
 						e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
 						return job
@@ -360,10 +397,36 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 					return job
 				}
 				if src_stat.kind == .dir {
-					_ = copy_dir_staged(mut provider, job.src_path, target) or {
+					use_dir_journal := e.journal_path.len > 0 && (provider is fs.LocalFS)
+					if use_dir_journal {
+						upsert_journal_entry(e.journal_path, JournalEntry{
+							kind:     'move_dir'
+							src_path: job.src_path
+							dst_path: target
+							status:   'in_progress'
+						})
+					}
+					_ = copy_dir_staged_replace(mut provider, job.src_path, target, job.policy == .overwrite) or {
+						if use_dir_journal {
+							upsert_journal_entry(e.journal_path, JournalEntry{
+								kind:      'move_dir'
+								src_path:  job.src_path
+								dst_path:  target
+								status:    'failed'
+								error_msg: err.msg()
+							})
+						}
 						job = fail_job(job, err.msg())
 						e.commit_job(idx, job, '#${job.id} FAIL MOVE DIR ${job.src_path}: ${err.msg()}')
 						return job
+					}
+					if use_dir_journal {
+						upsert_journal_entry(e.journal_path, JournalEntry{
+							kind:     'move_dir'
+							src_path: job.src_path
+							dst_path: target
+							status:   'copy_verified'
+						})
 					}
 				} else {
 					mut use_local_journal := false
@@ -379,7 +442,26 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							part_path: part_p
 							status:    'in_progress'
 						})
-						hash := fs.copy_file_resumable(job.src_path, target, part_p, fn (_ i64, _ i64) {}) or {
+						mut eng_ref := e
+						job_idx := idx
+						hash := fs.copy_file_resumable(job.src_path, target, part_p, fn [mut eng_ref, job_idx] (done i64, total i64) {
+							if total > 0 {
+								pct := f64(done) / f64(total)
+								eng_ref.mu.lock()
+								if job_idx >= 0 && job_idx < eng_ref.jobs.len {
+									eng_ref.jobs[job_idx].progress = pct * 0.85
+								}
+								eng_ref.mu.unlock()
+							}
+						}) or {
+							upsert_journal_entry(e.journal_path, JournalEntry{
+								kind:      'move'
+								src_path:  job.src_path
+								dst_path:  target
+								part_path: part_p
+								status:    'failed'
+								error_msg: err.msg()
+							})
 							job = fail_job(job, err.msg())
 							e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${err.msg()}')
 							return job
@@ -400,7 +482,7 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 						}
 					}
 				}
-				provider.remove(job.src_path, true) or {
+				remove_move_source(mut provider, job.src_path, true) or {
 					job.dst_path = target
 					job.status = .partial
 					job.progress = 0.90
@@ -418,7 +500,8 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 					e.commit_job(idx, job, '#${job.id} PARTIAL MOVE ${job.src_path} -> ${target}: ${err.msg()}')
 					return job
 				}
-				remove_journal_entry(e.journal_path, 'move', job.src_path, target)
+				move_kind := if src_stat.kind == .dir { 'move_dir' } else { 'move' }
+				remove_journal_entry(e.journal_path, move_kind, job.src_path, target)
 			}
 			job.dst_path = target
 			job = complete_job(job, 'Moved')
@@ -484,10 +567,63 @@ fn tree_totals(provider domain.FileSystemProvider, root string) !(int, i64) {
 	return files, bytes
 }
 
-// copy_dir_staged copies into a unique sibling staging dir, verifies file count & total bytes,
-// and commits to `dst_root` only after verification succeeds. On error, removes the staging dir
-// while preserving the original error and reporting any cleanup failure separately.
+// cleanup_internal_path removes internal staging/backup directories permanently
+// (never via the user's Recycle Bin preference).
+fn cleanup_internal_path(mut provider domain.FileSystemProvider, path string) string {
+	if mut provider is fs.LocalFS {
+		if os.is_link(path) {
+			os.rm(path) or { return err.msg() }
+			return ''
+		}
+		if os.is_dir(path) {
+			os.rmdir_all(path) or { return err.msg() }
+			return ''
+		}
+		if os.exists(path) {
+			os.rm(path) or { return err.msg() }
+		}
+		return ''
+	}
+	if !provider.exists(path) {
+		return ''
+	}
+	provider.remove(path, true) or { return err.msg() }
+	return ''
+}
+
+// remove_move_source deletes the source after a verified cross-volume move copy;
+// unlike a user DELETE this is always permanent, never routed to the Recycle Bin.
+fn remove_move_source(mut provider domain.FileSystemProvider, path string, recursive bool) ! {
+	if mut provider is fs.LocalFS {
+		if os.is_link(path) {
+			os.rm(path)!
+			return
+		}
+		if os.is_dir(path) {
+			if recursive {
+				os.rmdir_all(path)!
+			} else {
+				os.rmdir(path)!
+			}
+			return
+		}
+		os.rm(path)!
+		return
+	}
+	provider.remove(path, recursive)!
+}
+
+// copy_dir_staged copies into a unique sibling staging dir and commits safely only
+// when no destination exists (never overwrites).
 pub fn copy_dir_staged(mut provider domain.FileSystemProvider, src_root string, dst_root string) !DirCopyReport {
+	return copy_dir_staged_replace(mut provider, src_root, dst_root, false)
+}
+
+// copy_dir_staged_replace copies into a unique sibling staging dir, verifies file count &
+// total bytes, and commits to `dst_root` only after verification succeeds. When
+// replace_existing is true, an existing destination is atomically swapped to a backup and
+// removed only after the new tree is committed; on failure the backup is restored.
+pub fn copy_dir_staged_replace(mut provider domain.FileSystemProvider, src_root string, dst_root string, replace_existing bool) !DirCopyReport {
 	parent := domain.parent_path(dst_root)
 	mut stage := ''
 	for _ in 0 .. 32 {
@@ -500,17 +636,10 @@ pub fn copy_dir_staged(mut provider domain.FileSystemProvider, src_root string, 
 	if stage.len == 0 {
 		return error('could not allocate unique staging directory in ${parent}')
 	}
-	cleanup_stage := fn (mut prov domain.FileSystemProvider, s string) string {
-		if !prov.exists(s) {
-			return ''
-		}
-		prov.remove(s, true) or { return err.msg() }
-		return ''
-	}
 
 	copied, skipped_links, src_bytes := copy_tree_into(mut provider, src_root, stage) or {
 		orig := err.msg()
-		cl_err := cleanup_stage(mut provider, stage)
+		cl_err := cleanup_internal_path(mut provider, stage)
 		if cl_err.len > 0 {
 			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
 		}
@@ -518,41 +647,72 @@ pub fn copy_dir_staged(mut provider domain.FileSystemProvider, src_root string, 
 	}
 	dst_files, dst_bytes := tree_totals(provider, stage) or {
 		orig := 'verification failed: ${err.msg()}'
-		cl_err := cleanup_stage(mut provider, stage)
+		cl_err := cleanup_internal_path(mut provider, stage)
 		if cl_err.len > 0 {
 			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
 		}
 		return error(orig)
 	}
 	if dst_files != copied || dst_bytes != src_bytes {
-		cl_err := cleanup_stage(mut provider, stage)
+		cl_err := cleanup_internal_path(mut provider, stage)
 		base := 'directory copy verification mismatch (src=${copied}f/${src_bytes}B, dst=${dst_files}f/${dst_bytes}B)'
 		if cl_err.len > 0 {
 			return error('${base} (cleanup failed for ${stage}: ${cl_err})')
 		}
 		return error(base)
 	}
-	// Commit verified staging dir into final destination (if overwriting an existing dir, reject safely).
+	mut backup := ''
 	if provider.exists(dst_root) {
-		cl_err := cleanup_stage(mut provider, stage)
-		base := 'destination directory already exists: ${dst_root}'
-		if cl_err.len > 0 {
-			return error('${base} (cleanup failed for ${stage}: ${cl_err})')
+		if !replace_existing {
+			cl_err := cleanup_internal_path(mut provider, stage)
+			base := 'destination directory already exists: ${dst_root}'
+			if cl_err.len > 0 {
+				return error('${base} (cleanup failed for ${stage}: ${cl_err})')
+			}
+			return error(base)
 		}
-		return error(base)
+		for _ in 0 .. 32 {
+			cand := domain.normalize_join(parent, '.__atlas_old_${os.getpid()}_${time.now().unix_nano()}_${rand.hex(6)}')
+			if !provider.exists(cand) {
+				backup = cand
+				break
+			}
+		}
+		if backup.len == 0 {
+			cl_err := cleanup_internal_path(mut provider, stage)
+			return error('could not allocate backup directory in ${parent} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		provider.rename(dst_root, backup) or {
+			orig := 'could not move existing destination aside: ${err.msg()}'
+			cl_err := cleanup_internal_path(mut provider, stage)
+			if cl_err.len > 0 {
+				return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
+			}
+			return error(orig)
+		}
 	}
 	provider.rename(stage, dst_root) or {
-		orig := 'staging commit failed (${stage} -> ${dst_root}): ${err.msg()}'
-		cl_err := cleanup_stage(mut provider, stage)
+		mut orig := 'staging commit failed (${stage} -> ${dst_root}): ${err.msg()}'
+		if backup.len > 0 {
+			provider.rename(backup, dst_root) or {
+				orig = '${orig}; restoring previous destination failed: ${err.msg()} (backup kept at ${backup})'
+			}
+		}
+		cl_err := cleanup_internal_path(mut provider, stage)
 		if cl_err.len > 0 {
-			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
+			orig = '${orig} (cleanup failed for ${stage}: ${cl_err})'
 		}
 		return error(orig)
+	}
+	mut cleanup_error := ''
+	if backup.len > 0 {
+		cleanup_error = cleanup_internal_path(mut provider, backup)
 	}
 	return DirCopyReport{
 		copied:        copied
 		skipped_links: skipped_links
 		total_bytes:   src_bytes
+		cleanup_error: cleanup_error
 	}
 }
 
@@ -578,6 +738,7 @@ pub fn (mut e OperationEngine) run_all_async(mut provider domain.FileSystemProvi
 	}
 	e.stop_requested = false
 	e.worker_busy = true
+	e.last_recovery_issues = []RecoveryIssue{}
 	e.mu.unlock()
 
 	spawn fn (mut eng OperationEngine, mut prov domain.FileSystemProvider) {
@@ -652,6 +813,20 @@ pub fn (mut e OperationEngine) is_busy() bool {
 	e.mu.lock()
 	defer { e.mu.unlock() }
 	return e.worker_busy
+}
+
+// recovery_issues returns a lock-protected copy of paths needing manual attention.
+pub fn (mut e OperationEngine) recovery_issues() []RecoveryIssue {
+	e.mu.lock()
+	defer { e.mu.unlock() }
+	return e.last_recovery_issues.clone()
+}
+
+// clear_recovery_issues clears the manual-attention list (audit log keeps history).
+pub fn (mut e OperationEngine) clear_recovery_issues() {
+	e.mu.lock()
+	e.last_recovery_issues = []RecoveryIssue{}
+	e.mu.unlock()
 }
 
 fn (mut e OperationEngine) commit_job(idx int, job OperationJob, log_line string) {

@@ -55,6 +55,31 @@ fn toml_string_array(doc toml.Doc, key string, limit int) []string {
 	return out
 }
 
+// is_legacy_config detects pre-v1.3 flat key=value configs (no [sections]) before
+// TOML parsing, so single-occurrence legacy keys aren't silently ignored as valid TOML.
+fn is_legacy_config(text string) bool {
+	legacy_keys := ['tab', 'recent', 'layout', 'fview', 'high_contrast', 'reduced_effects',
+		'show_bottom_dock', 'show_hidden', 'use_trash', 'compact_density', 'folders_first',
+		'sync_panes', 'single_instance', 'left_view_grid', 'right_view_grid', 'theme_accent',
+		'last_mode', 'side_w', 'insp_w', 'dock_h', 'pane_split']
+	for line in text.split_into_lines() {
+		t := line.trim_space()
+		if t.len == 0 || t.starts_with('#') {
+			continue
+		}
+		if t.starts_with('[') {
+			return false
+		}
+		if t.contains('=') {
+			key := t.all_before('=').trim_space()
+			if key in legacy_keys {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // load_config parses TOML using V's built-in `toml` parser so quoted paths,
 // escaped quotes, arrays, and `=` inside values are handled strictly.
 // Falls back to legacy repeated-key lines only when migrating pre-v1.3 configs.
@@ -64,6 +89,9 @@ pub fn load_config(path string) PersistedConfig {
 		return cfg
 	}
 	text := os.read_file(path) or { return cfg }
+	if is_legacy_config(text) {
+		return load_legacy_config_lines(text)
+	}
 	if doc := toml.parse_text(text) {
 		if v := doc.value_opt('ui.high_contrast') { cfg.high_contrast = v.bool() }
 		if v := doc.value_opt('ui.reduced_effects') { cfg.reduced_effects = v.bool() }
