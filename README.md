@@ -75,3 +75,9 @@ flowchart TB
     APP --> FS
     OPS --> FS
 ```
+
+## Reliability Model
+
+- **Normal operation:** Fast, staged, verified, and atomic where the filesystem permits (same-volume rename moves, exclusive temp files with `FlushFileBuffers` + `MoveFileExW`, safe staged zip/unzip).
+- **Interrupted operation:** Recoverable via `.atlas/transfer_journal.json` with no silent destructive continuation — sources are never deleted until destinations are verified and recorded.
+- **Sudden power loss:** Best-effort recovery for a fast personal file manager, not a database-grade durability guarantee. Failed or recovery-needed states are always reported honestly.

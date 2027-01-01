@@ -1,7 +1,7 @@
 Module {
 	name: 'atlas'
 	description: 'ATLAS — next-generation cyberpunk-inspired dual-pane file manager in V + V UI'
-	version: '1.3.2'
+	version: '1.3.3'
 	license: 'Apache-2.0'
 	repo_url: 'https://github.com/indoctrinatedrecluse/Atlas'
 	dependencies: ['ui']

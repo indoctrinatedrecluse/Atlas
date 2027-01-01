@@ -303,6 +303,26 @@ fn resume_journal_with_writer(path string, on_progress fn (int, int, string), wr
 		return rep
 	}
 	defer { release_journal_session(path) }
+	// Cross-process exclusive OS lock (prevents two ATLAS instances from recovering the same journal).
+	// Returns `none` only if the parent dir exists and another process currently holds the lock.
+	mut os_lock := fs.OsFileLock{}
+	mut has_os_lock := false
+	lock_path := '${path}.lock'
+	if os.is_dir(os.dir(lock_path)) {
+		if l := fs.try_acquire_os_lock(lock_path) {
+			os_lock = l
+			has_os_lock = true
+		} else {
+			rep.failed = 1
+			rep.errors << 'journal recovery is locked by another ATLAS process: ${path}'
+			return rep
+		}
+	}
+	defer {
+		if has_os_lock {
+			os_lock.release()
+		}
+	}
 	journal_mu.lock()
 	mut j := load_journal_checked(path) or {
 		load_err := err.msg()

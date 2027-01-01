@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2027-01-01
+
+### Added
+- **Cross-process OS lock for journal recovery (`fs/win_lock.v`, `ops/journal.v`):** `resume_journal()` now acquires an exclusive Win32 `CreateFileW` lock (`dwShareMode = 0`, `FILE_FLAG_DELETE_ON_CLOSE`) alongside the in-process guard so two ATLAS processes cannot concurrently recover the same journal, leaving zero stale `.lock` files even after an abrupt crash.
+- **Windows durability & lock integration tests (`fs/win_integration_test.v`):** added coverage for repeated `write_file_atomic()` flush/overwrites with zero orphan temps and cross-handle OS lock exclusivity/auto-cleanup.
+- **Reliability Model section in `README.md`:** explicitly documents ATLAS's three practical guarantees (normal, interrupted, and sudden power-loss behavior).
+
 ## [1.3.2] - 2027-01-01
 
 ### Fixed
@@ -202,7 +209,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.1...v1.3.0

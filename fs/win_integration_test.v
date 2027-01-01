@@ -86,3 +86,46 @@ fn test_windows_extract_refuses_junction_destination() {
 		assert !name.starts_with('.atlas_arc'), 'snapshot leftover: ${name}'
 	}
 }
+
+fn test_windows_write_file_atomic_flush_and_overwrite() {
+	$if !windows {
+		return
+	}
+	base := os.join_path(os.temp_dir(), 'atlas_win_atomic_${os.getpid()}')
+	os.mkdir_all(base)!
+	defer { os.rmdir_all(base) or {} }
+	target := os.join_path(base, 'state.dat')
+	write_file_atomic(target, 'first-version'.bytes())!
+	assert os.read_file(target)! == 'first-version'
+	// Repeated atomic overwrites with different sizes leave zero orphan temps.
+	for i in 0 .. 5 {
+		payload := 'version-${i}-'.repeat(i * 40 + 1)
+		write_file_atomic(target, payload.bytes())!
+		assert os.read_file(target)! == payload
+	}
+	for name in os.ls(base) or { []string{} } {
+		assert !name.starts_with('.atlas_tmp'), 'orphan temp file: ${name}'
+	}
+}
+
+fn test_windows_os_file_lock_exclusivity_and_auto_cleanup() {
+	$if !windows {
+		return
+	}
+	base := os.join_path(os.temp_dir(), 'atlas_win_lock_${os.getpid()}')
+	os.mkdir_all(base)!
+	defer { os.rmdir_all(base) or {} }
+	lock_path := os.join_path(base, 'transfer_journal.json.lock')
+	first := try_acquire_os_lock(lock_path) or { panic('expected first lock acquire to succeed') }
+	// Second concurrent acquire on the same lock path must fail cleanly.
+	if _ := try_acquire_os_lock(lock_path) {
+		first.release()
+		assert false, 'expected second concurrent lock acquire to be rejected'
+	}
+	first.release()
+	// FILE_FLAG_DELETE_ON_CLOSE removes the lock file on release with no stale leftovers.
+	assert !os.exists(lock_path)
+	reacquired := try_acquire_os_lock(lock_path) or { panic('expected reacquire after release') }
+	reacquired.release()
+	assert !os.exists(lock_path)
+}
