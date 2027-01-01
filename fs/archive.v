@@ -336,10 +336,17 @@ fn cleanup_stage_dir(stage_dir string) string {
 	return ''
 }
 
-fn stage_cleanup_suffix(stage_dir string) string {
+fn archive_staging_cleanup(stage_dir string, snapshot string) string {
+	mut issues := []string{}
 	cl := cleanup_stage_dir(stage_dir)
 	if cl.len > 0 {
-		return ' (staging cleanup failed: ${cl})'
+		issues << 'stage: ${cl}'
+	}
+	if snapshot.len > 0 && os.exists(snapshot) {
+		os.rm(snapshot) or { issues << 'snapshot: ${err.msg()}' }
+	}
+	if issues.len > 0 {
+		return ' (staging cleanup failed: ${issues.join('; ')})'
 	}
 	return ''
 }
@@ -351,8 +358,9 @@ pub fn extract_archive(archive_path string, dst_dir string) ! {
 }
 
 pub fn extract_archive_safe(archive_path string, dst_dir string) !int {
-	// 1. Pre-flight trust boundary inspection (rejects .., absolute paths, symlinks, hardlinks, devices).
-	_ = inspect_archive_safety(archive_path)!
+	if !os.is_file(archive_path) {
+		return error('archive not found: ${archive_path}')
+	}
 	tar_bin := resolve_tar() or { return error('tar (libarchive) not found on PATH') }
 	stage_parent := os.dir(dst_dir.trim_right('/').trim_right('\\'))
 	stage_base := if stage_parent.len > 0 { stage_parent } else { dst_dir }
@@ -361,10 +369,24 @@ pub fn extract_archive_safe(archive_path string, dst_dir string) !int {
 	}
 	stage_dir := domain.normalize_join(stage_base, '.__atlas_ext_${os.getpid()}_${time.now().unix_nano()}_${rand.hex(6)}')
 	os.mkdir_all(stage_dir) or { return error('failed to create staging dir: ${err.msg()}') }
+	// Snapshot the archive into a private file so preflight inspection and extraction
+	// operate on the exact same immutable bytes even if the original path is swapped.
+	snapshot := reserve_exclusive_temp_with_ext(stage_base, '.atlas_arc', '.snapshot') or {
+		_ = cleanup_stage_dir(stage_dir)
+		return error('failed to reserve archive snapshot: ${err.msg()}')
+	}
+	copy_file_resumable(archive_path, snapshot, '', fn (_ i64, _ i64) {}) or {
+		msg := 'failed to snapshot archive for inspection: ${err.msg()}'
+		return error('${msg}${archive_staging_cleanup(stage_dir, snapshot)}')
+	}
+	// 1. Pre-flight trust boundary inspection (rejects .., absolute paths, symlinks, hardlinks, devices).
+	inspect_archive_safety(snapshot) or {
+		return error('${err.msg()}${archive_staging_cleanup(stage_dir, snapshot)}')
+	}
 
 	mut proc := os.new_process(tar_bin)
 	proc.create_no_window = true
-	proc.set_args(['-xf', archive_path, '-C', stage_dir])
+	proc.set_args(['-xf', snapshot, '-C', stage_dir])
 	proc.set_redirect_stdio()
 	proc.run()
 	err_txt := proc.stderr_slurp()
@@ -373,22 +395,22 @@ pub fn extract_archive_safe(archive_path string, dst_dir string) !int {
 	proc.close()
 	if code != 0 {
 		msg := 'archive extraction failed: ${err_txt.trim_space()}'
-		return error('${msg}${stage_cleanup_suffix(stage_dir)}')
+		return error('${msg}${archive_staging_cleanup(stage_dir, snapshot)}')
 	}
 	// 2. Post-extract belt-and-suspenders containment checks.
 	verify_no_symlinks_recursive(stage_dir) or {
-		return error('${err.msg()}${stage_cleanup_suffix(stage_dir)}')
+		return error('${err.msg()}${archive_staging_cleanup(stage_dir, snapshot)}')
 	}
 	verify_staged_tree(stage_dir, '') or {
-		return error('${err.msg()}${stage_cleanup_suffix(stage_dir)}')
+		return error('${err.msg()}${archive_staging_cleanup(stage_dir, snapshot)}')
 	}
 	// 3. Commit validated files into dst_dir cleanly (rolls back on failure).
 	count := move_tree_into(stage_dir, dst_dir) or {
-		return error('${err.msg()}${stage_cleanup_suffix(stage_dir)}')
+		return error('${err.msg()}${archive_staging_cleanup(stage_dir, snapshot)}')
 	}
-	cl := cleanup_stage_dir(stage_dir)
+	cl := archive_staging_cleanup(stage_dir, snapshot)
 	if cl.len > 0 {
-		return error('extracted ${count} file(s) but staging cleanup failed: ${cl}')
+		return error('extracted ${count} file(s) but staging cleanup failed${cl}')
 	}
 	return count
 }

@@ -4,6 +4,7 @@ import os
 import rand
 import sync
 import time
+import crypto.sha256
 import domain
 import fs
 
@@ -78,6 +79,7 @@ pub:
 	copied        int
 	skipped_links int
 	total_bytes   i64
+	manifest      []string
 	cleanup_error string
 }
 
@@ -299,24 +301,28 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 						src_path: job.src_path
 						dst_path: target
 						status:   'in_progress'
-					})
+					}) or {
+						job = fail_job(job, 'journal write failed before copy: ${err.msg()}')
+						e.commit_job(idx, job, '#${job.id} FAIL COPY DIR ${job.src_path}: ${err.msg()}')
+						return job
+					}
 				}
 				rep := copy_dir_staged_replace(mut provider, job.src_path, target, job.policy == .overwrite) or {
+					mut fmsg := err.msg()
 					if use_dir_journal {
 						upsert_journal_entry(e.journal_path, JournalEntry{
 							kind:      'copy_dir'
 							src_path:  job.src_path
 							dst_path:  target
 							status:    'failed'
-							error_msg: err.msg()
-						})
+							error_msg: fmsg
+						}) or {
+							fmsg = '${fmsg} (journal update failed: ${err.msg()})'
+						}
 					}
-					job = fail_job(job, err.msg())
-					e.commit_job(idx, job, '#${job.id} FAIL COPY DIR ${job.src_path}: ${err.msg()}')
+					job = fail_job(job, fmsg)
+					e.commit_job(idx, job, '#${job.id} FAIL COPY DIR ${job.src_path}: ${fmsg}')
 					return job
-				}
-				if use_dir_journal {
-					remove_journal_entry(e.journal_path, 'copy_dir', job.src_path, target)
 				}
 				job.dst_path = target
 				mut msg := if rep.skipped_links > 0 {
@@ -326,6 +332,11 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 				}
 				if rep.cleanup_error.len > 0 {
 					msg = '${msg} (old destination cleanup pending: ${rep.cleanup_error})'
+				}
+				if use_dir_journal {
+					remove_journal_entry(e.journal_path, 'copy_dir', job.src_path, target) or {
+						msg = '${msg} (journal cleanup pending: ${err.msg()})'
+					}
 				}
 				job = complete_job(job, msg)
 				e.push_activity('Copied', target.all_after_last('/'), '${rep.copied} files', .copy)
@@ -341,8 +352,13 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							dst_path:  target
 							part_path: part_p
 							status:    'in_progress'
-						})
+						}) or {
+							job = fail_job(job, 'journal write failed before copy: ${err.msg()}')
+							e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
+							return job
+						}
 					}
+					mut copy_msg := ''
 					fs.copy_file_resumable(job.src_path, target, part_p, fn [mut eng_ref, job_idx] (done i64, total i64) {
 						if total > 0 {
 							pct := f64(done) / f64(total)
@@ -353,6 +369,9 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							eng_ref.mu.unlock()
 						}
 					}) or {
+						copy_msg = err.msg()
+					}
+					if copy_msg.len > 0 {
 						if e.journal_path.len > 0 {
 							upsert_journal_entry(e.journal_path, JournalEntry{
 								kind:      'copy'
@@ -360,14 +379,22 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 								dst_path:  target
 								part_path: part_p
 								status:    'failed'
-								error_msg: err.msg()
-							})
+								error_msg: copy_msg
+							}) or {}
 						}
-						job = fail_job(job, err.msg())
-						e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${err.msg()}')
+						job = fail_job(job, copy_msg)
+						e.commit_job(idx, job, '#${job.id} FAIL COPY ${job.src_path}: ${copy_msg}')
 						return job
 					}
-					remove_journal_entry(e.journal_path, 'copy', job.src_path, target)
+					if e.journal_path.len > 0 {
+						remove_journal_entry(e.journal_path, 'copy', job.src_path, target) or {
+							job.dst_path = target
+							job = complete_job(job, 'Copied & SHA-256 verified (journal cleanup pending: ${err.msg()})')
+							e.push_activity('Copied', target.all_after_last('/'), domain.format_bytes(src_stat.size), .copy)
+							e.commit_job(idx, job, '#${job.id} ${job.status.label()} ${job.kind.label()} ${job.src_path}')
+							return job
+						}
+					}
 				} else {
 					provider.copy_file(job.src_path, target) or {
 						job = fail_job(job, err.msg())
@@ -404,20 +431,27 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							src_path: job.src_path
 							dst_path: target
 							status:   'in_progress'
-						})
+						}) or {
+							job = fail_job(job, 'journal write failed before move: ${err.msg()}')
+							e.commit_job(idx, job, '#${job.id} FAIL MOVE DIR ${job.src_path}: ${err.msg()}')
+							return job
+						}
 					}
-					_ = copy_dir_staged_replace(mut provider, job.src_path, target, job.policy == .overwrite) or {
+					drep := copy_dir_staged_replace(mut provider, job.src_path, target, job.policy == .overwrite) or {
+						mut fmsg := err.msg()
 						if use_dir_journal {
 							upsert_journal_entry(e.journal_path, JournalEntry{
 								kind:      'move_dir'
 								src_path:  job.src_path
 								dst_path:  target
 								status:    'failed'
-								error_msg: err.msg()
-							})
+								error_msg: fmsg
+							}) or {
+								fmsg = '${fmsg} (journal update failed: ${err.msg()})'
+							}
 						}
-						job = fail_job(job, err.msg())
-						e.commit_job(idx, job, '#${job.id} FAIL MOVE DIR ${job.src_path}: ${err.msg()}')
+						job = fail_job(job, fmsg)
+						e.commit_job(idx, job, '#${job.id} FAIL MOVE DIR ${job.src_path}: ${fmsg}')
 						return job
 					}
 					if use_dir_journal {
@@ -425,8 +459,26 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							kind:     'move_dir'
 							src_path: job.src_path
 							dst_path: target
+							manifest: drep.manifest
 							status:   'copy_verified'
-						})
+						}) or {
+							job.dst_path = target
+							job.status = .partial
+							job.progress = 0.90
+							job.message = 'Verified directory copy at ${target}, but journal update failed; source left intact: ${err.msg()}'
+							job.finished_at = time.now().unix()
+							e.mu.lock()
+							e.last_recovery_issues = [
+								RecoveryIssue{
+									from_path: job.src_path
+									to_path:   target
+									reason:    'verified directory copy; journal verification write failed: ${err.msg()}'
+								},
+							]
+							e.mu.unlock()
+							e.commit_job(idx, job, '#${job.id} PARTIAL MOVE DIR ${job.src_path} -> ${target}: ${err.msg()}')
+							return job
+						}
 					}
 				} else {
 					mut use_local_journal := false
@@ -441,9 +493,14 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							dst_path:  target
 							part_path: part_p
 							status:    'in_progress'
-						})
+						}) or {
+							job = fail_job(job, 'journal write failed before move: ${err.msg()}')
+							e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${err.msg()}')
+							return job
+						}
 						mut eng_ref := e
 						job_idx := idx
+						mut copy_msg := ''
 						hash := fs.copy_file_resumable(job.src_path, target, part_p, fn [mut eng_ref, job_idx] (done i64, total i64) {
 							if total > 0 {
 								pct := f64(done) / f64(total)
@@ -454,16 +511,48 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 								eng_ref.mu.unlock()
 							}
 						}) or {
+							copy_msg = err.msg()
+							''
+						}
+						if copy_msg.len > 0 {
 							upsert_journal_entry(e.journal_path, JournalEntry{
 								kind:      'move'
 								src_path:  job.src_path
 								dst_path:  target
 								part_path: part_p
 								status:    'failed'
-								error_msg: err.msg()
-							})
-							job = fail_job(job, err.msg())
-							e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${err.msg()}')
+								error_msg: copy_msg
+							}) or {}
+							job = fail_job(job, copy_msg)
+							e.commit_job(idx, job, '#${job.id} FAIL MOVE ${job.src_path}: ${copy_msg}')
+							return job
+						}
+						src_confirm := fs.file_sha256(job.src_path) or { '' }
+						if src_confirm.len != 64 || src_confirm != hash {
+							upsert_journal_entry(e.journal_path, JournalEntry{
+								kind:       'move'
+								src_path:   job.src_path
+								dst_path:   target
+								part_path:  part_p
+								src_sha256: hash
+								status:     'copy_verified'
+								error_msg:  'source changed during move copy; destination kept, source not removed'
+							}) or {}
+							job.dst_path = target
+							job.status = .partial
+							job.progress = 0.90
+							job.message = 'Destination ${target} has earlier copy; source changed during copy and was kept'
+							job.finished_at = time.now().unix()
+							e.mu.lock()
+							e.last_recovery_issues = [
+								RecoveryIssue{
+									from_path: job.src_path
+									to_path:   target
+									reason:    'source changed during move copy; destination kept, source not removed'
+								},
+							]
+							e.mu.unlock()
+							e.commit_job(idx, job, '#${job.id} PARTIAL MOVE ${job.src_path} -> ${target}: source changed')
 							return job
 						}
 						upsert_journal_entry(e.journal_path, JournalEntry{
@@ -473,7 +562,24 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 							part_path:  part_p
 							src_sha256: hash
 							status:     'copy_verified'
-						})
+						}) or {
+							job.dst_path = target
+							job.status = .partial
+							job.progress = 0.90
+							job.message = 'Verified copy at ${target}, but journal update failed; source left intact: ${err.msg()}'
+							job.finished_at = time.now().unix()
+							e.mu.lock()
+							e.last_recovery_issues = [
+								RecoveryIssue{
+									from_path: job.src_path
+									to_path:   target
+									reason:    'verified file copy; journal verification write failed: ${err.msg()}'
+								},
+							]
+							e.mu.unlock()
+							e.commit_job(idx, job, '#${job.id} PARTIAL MOVE ${job.src_path} -> ${target}: ${err.msg()}')
+							return job
+						}
 					} else {
 						provider.copy_file(job.src_path, target) or {
 							job = fail_job(job, err.msg())
@@ -501,10 +607,13 @@ fn (mut e OperationEngine) execute_job(idx int, mut job OperationJob, mut provid
 					return job
 				}
 				move_kind := if src_stat.kind == .dir { 'move_dir' } else { 'move' }
-				remove_journal_entry(e.journal_path, move_kind, job.src_path, target)
+				mut jwarn := ''
+				remove_journal_entry(e.journal_path, move_kind, job.src_path, target) or {
+					jwarn = ' (journal cleanup pending: ${err.msg()})'
+				}
+				job.dst_path = target
+				job = complete_job(job, 'Moved${jwarn}')
 			}
-			job.dst_path = target
-			job = complete_job(job, 'Moved')
 			e.push_activity('Moved', target.all_after_last('/'), '-> ${domain.parent_path(target)}', .move)
 		}
 	}
@@ -567,6 +676,54 @@ fn tree_totals(provider domain.FileSystemProvider, root string) !(int, i64) {
 	return files, bytes
 }
 
+fn file_manifest_digest(mut provider domain.FileSystemProvider, path string) !(i64, string) {
+	if mut provider is fs.LocalFS {
+		sz := i64(os.file_size(path))
+		digest := fs.file_sha256(path)!
+		return sz, digest
+	}
+	data := provider.read_bytes(path, 0)!
+	mut h := sha256.new()
+	h.write(data)!
+	return i64(data.len), h.sum([]).hex()
+}
+
+fn collect_tree_manifest(mut provider domain.FileSystemProvider, root string, prefix string, mut out []string) ! {
+	entries := provider.list(root)!
+	for entry in entries {
+		rel := if prefix.len > 0 { '${prefix}/${entry.name}' } else { entry.name }
+		match entry.kind {
+			.symlink {}
+			.dir { collect_tree_manifest(mut provider, entry.path, rel, mut out)! }
+			else {
+				sz, digest := file_manifest_digest(mut provider, entry.path)!
+				out << '${rel.len}:${rel}|${sz}|${digest}'
+			}
+		}
+	}
+}
+
+// tree_manifest builds a deterministic, sorted content manifest (rel path, size, SHA-256)
+// so directory copy and move recovery verify exact file contents rather than aggregate totals.
+pub fn tree_manifest(mut provider domain.FileSystemProvider, root string) ![]string {
+	mut out := []string{}
+	collect_tree_manifest(mut provider, root, '', mut out)!
+	out.sort()
+	return out
+}
+
+fn manifests_match(a []string, b []string) bool {
+	if a.len != b.len {
+		return false
+	}
+	for i in 0 .. a.len {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // cleanup_internal_path removes internal staging/backup directories permanently
 // (never via the user's Recycle Bin preference).
 fn cleanup_internal_path(mut provider domain.FileSystemProvider, path string) string {
@@ -624,6 +781,9 @@ pub fn copy_dir_staged(mut provider domain.FileSystemProvider, src_root string, 
 // replace_existing is true, an existing destination is atomically swapped to a backup and
 // removed only after the new tree is committed; on failure the backup is restored.
 pub fn copy_dir_staged_replace(mut provider domain.FileSystemProvider, src_root string, dst_root string, replace_existing bool) !DirCopyReport {
+	src_manifest := tree_manifest(mut provider, src_root) or {
+		return error('failed to build source tree manifest: ${err.msg()}')
+	}
 	parent := domain.parent_path(dst_root)
 	mut stage := ''
 	for _ in 0 .. 32 {
@@ -656,6 +816,22 @@ pub fn copy_dir_staged_replace(mut provider domain.FileSystemProvider, src_root 
 	if dst_files != copied || dst_bytes != src_bytes {
 		cl_err := cleanup_internal_path(mut provider, stage)
 		base := 'directory copy verification mismatch (src=${copied}f/${src_bytes}B, dst=${dst_files}f/${dst_bytes}B)'
+		if cl_err.len > 0 {
+			return error('${base} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(base)
+	}
+	stage_manifest := tree_manifest(mut provider, stage) or {
+		orig := 'failed to build staging tree manifest: ${err.msg()}'
+		cl_err := cleanup_internal_path(mut provider, stage)
+		if cl_err.len > 0 {
+			return error('${orig} (cleanup failed for ${stage}: ${cl_err})')
+		}
+		return error(orig)
+	}
+	if !manifests_match(src_manifest, stage_manifest) {
+		cl_err := cleanup_internal_path(mut provider, stage)
+		base := 'directory copy content manifest mismatch between source and staging tree'
 		if cl_err.len > 0 {
 			return error('${base} (cleanup failed for ${stage}: ${cl_err})')
 		}
@@ -712,6 +888,7 @@ pub fn copy_dir_staged_replace(mut provider domain.FileSystemProvider, src_root 
 		copied:        copied
 		skipped_links: skipped_links
 		total_bytes:   src_bytes
+		manifest:      src_manifest
 		cleanup_error: cleanup_error
 	}
 }

@@ -31,10 +31,31 @@ fn test_toml_config_roundtrip_and_corruption_fallback() {
 	assert loaded.folder_views[0] == orig.folder_views[0]
 
 	// Corrupted TOML falls back safely to defaults without crashing.
-	os.write_file(tmp, '[[[NOT VALID TOML === @@@')!
+	bad_text := '[[[NOT VALID TOML === @@@'
+	os.write_file(tmp, bad_text)!
 	bad := load_config(tmp)
 	assert bad.last_mode == 'spatial'
 	assert bad.use_trash == true
+	// Strict loader reports the parse error and leaves the corrupt file untouched.
+	mut checked_err := ''
+	_ := load_config_checked(tmp) or {
+		checked_err = err.msg()
+		PersistedConfig{}
+	}
+	assert checked_err.len > 0
+	assert checked_err.contains('invalid TOML')
+	assert os.read_file(tmp)! == bad_text
+
+	// Malformed config starting with a legacy-looking key is still rejected, not guessed.
+	bad_modern := 'high_contrast = true\n[ui\nfolders_first = "oops"'
+	os.write_file(tmp, bad_modern)!
+	mut modern_err := ''
+	_ := load_config_checked(tmp) or {
+		modern_err = err.msg()
+		PersistedConfig{}
+	}
+	assert modern_err.len > 0
+	assert os.read_file(tmp)! == bad_modern
 }
 
 fn test_legacy_single_occurrence_keys_are_migrated() {

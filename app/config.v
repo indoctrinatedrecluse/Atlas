@@ -70,65 +70,82 @@ fn is_legacy_config(text string) bool {
 		if t.starts_with('[') {
 			return false
 		}
-		if t.contains('=') {
-			key := t.all_before('=').trim_space()
-			if key in legacy_keys {
-				return true
-			}
+		if !t.contains('=') {
+			return false
+		}
+		key := t.all_before('=').trim_space()
+		if key !in legacy_keys {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+fn parse_toml_config(doc toml.Doc) PersistedConfig {
+	mut cfg := PersistedConfig{}
+	if v := doc.value_opt('ui.high_contrast') { cfg.high_contrast = v.bool() }
+	if v := doc.value_opt('ui.reduced_effects') { cfg.reduced_effects = v.bool() }
+	if v := doc.value_opt('ui.show_bottom_dock') { cfg.show_bottom_dock = v.bool() }
+	if v := doc.value_opt('ui.show_hidden') { cfg.show_hidden = v.bool() }
+	if v := doc.value_opt('ui.compact_density') { cfg.compact_density = v.bool() }
+	if v := doc.value_opt('ui.folders_first') { cfg.folders_first = v.bool() }
+	if v := doc.value_opt('ui.sync_panes') { cfg.sync_panes = v.bool() }
+	if v := doc.value_opt('ui.single_instance') { cfg.single_instance = v.bool() }
+	if v := doc.value_opt('ui.theme_accent') {
+		a := v.string().trim_space().to_lower()
+		if a in ['yellow', 'cyan', 'red', 'green'] {
+			cfg.theme_accent = a
+		}
+	}
+	if v := doc.value_opt('layout.side_w') { cfg.side_w = clamp_f64(v.f64(), 150, 360, cfg.side_w) }
+	if v := doc.value_opt('layout.insp_w') { cfg.insp_w = clamp_f64(v.f64(), 220, 460, cfg.insp_w) }
+	if v := doc.value_opt('layout.dock_h') { cfg.dock_h = clamp_f64(v.f64(), 116, 320, cfg.dock_h) }
+	if v := doc.value_opt('layout.pane_split') { cfg.pane_split = clamp_f64(v.f64(), 0.25, 0.75, cfg.pane_split) }
+	if v := doc.value_opt('safety.use_trash') { cfg.use_trash = v.bool() }
+	if v := doc.value_opt('session.left_view_grid') { cfg.left_view_grid = v.bool() }
+	if v := doc.value_opt('session.right_view_grid') { cfg.right_view_grid = v.bool() }
+	if v := doc.value_opt('session.last_mode') {
+		m := v.string().trim_space().to_lower()
+		if m.len > 0 { cfg.last_mode = m }
+	}
+	cfg.saved_tabs = toml_string_array(doc, 'session.saved_tabs', 8).filter(it.contains('|'))
+	mut recs := []string{}
+	for r in toml_string_array(doc, 'session.recent_dirs', 15) {
+		if r !in recs { recs << r }
+	}
+	cfg.recent_dirs = recs
+	cfg.named_layouts = toml_string_array(doc, 'session.named_layouts', 16).filter(it.count('|') >= 3)
+	cfg.folder_views = toml_string_array(doc, 'session.folder_views', 100).filter(it.count('|') >= 3)
+	return cfg
+}
+
+// load_config_checked distinguishes three cases:
+// 1. Recognized pre-v1.3 legacy flat format -> legacy migration parser.
+// 2. Valid modern TOML -> parsed strictly.
+// 3. Invalid/corrupt modern config -> error (file preserved, never guessed as legacy).
+pub fn load_config_checked(path string) !PersistedConfig {
+	if !os.exists(path) {
+		return PersistedConfig{}
+	}
+	text := os.read_file(path) or { return error('failed to read config ${path}: ${err.msg()}') }
+	if is_legacy_config(text) {
+		return load_legacy_config_lines(text)
+	}
+	if text.trim_space().len == 0 {
+		return PersistedConfig{}
+	}
+	doc := toml.parse_text(text) or {
+		return error('invalid TOML in ${path}: ${err.msg()}')
+	}
+	return parse_toml_config(doc)
 }
 
 // load_config parses TOML using V's built-in `toml` parser so quoted paths,
 // escaped quotes, arrays, and `=` inside values are handled strictly.
-// Falls back to legacy repeated-key lines only when migrating pre-v1.3 configs.
+// Corrupt modern configs return defaults here; callers that persist config must use
+// load_config_checked so corrupt files are reported and never overwritten silently.
 pub fn load_config(path string) PersistedConfig {
-	mut cfg := PersistedConfig{}
-	if !os.exists(path) {
-		return cfg
-	}
-	text := os.read_file(path) or { return cfg }
-	if is_legacy_config(text) {
-		return load_legacy_config_lines(text)
-	}
-	if doc := toml.parse_text(text) {
-		if v := doc.value_opt('ui.high_contrast') { cfg.high_contrast = v.bool() }
-		if v := doc.value_opt('ui.reduced_effects') { cfg.reduced_effects = v.bool() }
-		if v := doc.value_opt('ui.show_bottom_dock') { cfg.show_bottom_dock = v.bool() }
-		if v := doc.value_opt('ui.show_hidden') { cfg.show_hidden = v.bool() }
-		if v := doc.value_opt('ui.compact_density') { cfg.compact_density = v.bool() }
-		if v := doc.value_opt('ui.folders_first') { cfg.folders_first = v.bool() }
-		if v := doc.value_opt('ui.sync_panes') { cfg.sync_panes = v.bool() }
-		if v := doc.value_opt('ui.single_instance') { cfg.single_instance = v.bool() }
-		if v := doc.value_opt('ui.theme_accent') {
-			a := v.string().trim_space().to_lower()
-			if a in ['yellow', 'cyan', 'red', 'green'] {
-				cfg.theme_accent = a
-			}
-		}
-		if v := doc.value_opt('layout.side_w') { cfg.side_w = clamp_f64(v.f64(), 150, 360, cfg.side_w) }
-		if v := doc.value_opt('layout.insp_w') { cfg.insp_w = clamp_f64(v.f64(), 220, 460, cfg.insp_w) }
-		if v := doc.value_opt('layout.dock_h') { cfg.dock_h = clamp_f64(v.f64(), 116, 320, cfg.dock_h) }
-		if v := doc.value_opt('layout.pane_split') { cfg.pane_split = clamp_f64(v.f64(), 0.25, 0.75, cfg.pane_split) }
-		if v := doc.value_opt('safety.use_trash') { cfg.use_trash = v.bool() }
-		if v := doc.value_opt('session.left_view_grid') { cfg.left_view_grid = v.bool() }
-		if v := doc.value_opt('session.right_view_grid') { cfg.right_view_grid = v.bool() }
-		if v := doc.value_opt('session.last_mode') {
-			m := v.string().trim_space().to_lower()
-			if m.len > 0 { cfg.last_mode = m }
-		}
-		cfg.saved_tabs = toml_string_array(doc, 'session.saved_tabs', 8).filter(it.contains('|'))
-		mut recs := []string{}
-		for r in toml_string_array(doc, 'session.recent_dirs', 15) {
-			if r !in recs { recs << r }
-		}
-		cfg.recent_dirs = recs
-		cfg.named_layouts = toml_string_array(doc, 'session.named_layouts', 16).filter(it.count('|') >= 3)
-		cfg.folder_views = toml_string_array(doc, 'session.folder_views', 100).filter(it.count('|') >= 3)
-		return cfg
-	}
-	return load_legacy_config_lines(text)
+	return load_config_checked(path) or { PersistedConfig{} }
 }
 
 fn load_legacy_config_lines(text string) PersistedConfig {

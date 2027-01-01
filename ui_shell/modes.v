@@ -807,8 +807,10 @@ pub fn build_operations_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.
 	mut body_y := kpi_y + kpi_h + 10.0
 	if state.journal_pending > 0 || state.recovery_issues.len > 0 {
 		ban_h := 34.0
-		ban_col := if state.recovery_issues.len > 0 { p.red } else { p.amber }
-		ban_msg := if state.journal_pending > 0 {
+		ban_col := if state.journal_corrupt || state.recovery_issues.len > 0 { p.red } else { p.amber }
+		ban_msg := if state.journal_corrupt {
+			'TRANSFER JOURNAL CORRUPT — file preserved for inspection; discard to clear'
+		} else if state.journal_pending > 0 {
 			'INTERRUPTED JOURNAL: ${state.journal_pending} unfinished transfer(s) — resume safely with SHA-256 verification'
 		} else {
 			'RECOVERY NEEDED: ${state.recovery_issues.len} path(s) require attention (see Audit Log)'
@@ -829,7 +831,7 @@ pub fn build_operations_mode(state &app.AppState, bounds ui.Rect, p Palette) ui.
 				align:       .center
 			}),
 		]
-		if state.journal_pending > 0 {
+		if state.journal_pending > 0 && !state.journal_corrupt {
 			ban_kids << ui.button('ops_journal_resume', 'RESUME', ui.rect(bounds.width - 174, 6, 66, 22), box_flat(ban_col, 3), ui.TextStyle{
 				color:       p.on_accent
 				size:        8

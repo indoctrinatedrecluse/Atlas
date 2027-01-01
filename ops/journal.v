@@ -8,6 +8,8 @@ import time
 import fs
 
 __global journal_mu = sync.Mutex{}
+__global journal_session_mu = sync.Mutex{}
+__global journal_sessions = map[string]bool{}
 
 fn save_journal_locked(path string, j TransferJournal) ! {
 	dir := os.dir(path)
@@ -18,12 +20,44 @@ fn save_journal_locked(path string, j TransferJournal) ! {
 	fs.write_file_atomic(path, data.bytes())!
 }
 
-// JournalEntry tracks one file or archive task in ATLAS's crash/power-cut resume journal.
+fn persist_journal(path string, j TransferJournal) ! {
+	journal_mu.lock()
+	defer { journal_mu.unlock() }
+	save_journal_locked(path, j)!
+}
+
+fn journal_session_key(path string) string {
+	clean := path.replace('\\', '/').trim_right('/')
+	$if windows {
+		return clean.to_lower()
+	}
+	return clean
+}
+
+fn acquire_journal_session(path string) bool {
+	key := journal_session_key(path)
+	journal_session_mu.lock()
+	defer { journal_session_mu.unlock() }
+	if journal_sessions[key] {
+		return false
+	}
+	journal_sessions[key] = true
+	return true
+}
+
+fn release_journal_session(path string) {
+	key := journal_session_key(path)
+	journal_session_mu.lock()
+	defer { journal_session_mu.unlock() }
+	journal_sessions.delete(key)
+}
+
+// JournalEntry tracks one file, directory, or archive task in ATLAS's crash/power-cut resume journal.
 // Saved atomically after every state transition so an unexpected power loss can resume cleanly.
 pub struct JournalEntry {
 pub mut:
 	id          int
-	kind        string // 'copy' | 'move' | 'zip' | 'unzip'
+	kind        string // 'copy' | 'move' | 'copy_dir' | 'move_dir' | 'zip' | 'unzip'
 	src_path    string
 	dst_path    string
 	base_dir    string
@@ -33,6 +67,7 @@ pub mut:
 	bytes_done  i64
 	src_mtime   i64
 	src_sha256  string
+	manifest    []string // deterministic tree manifest: length-prefixed rel path + size + sha256
 	status      string = 'pending' // 'pending' | 'in_progress' | 'copy_verified' | 'done' | 'failed'
 	error_msg   string
 	updated_at  i64
@@ -40,20 +75,41 @@ pub mut:
 
 pub struct TransferJournal {
 pub mut:
-	version int = 1
-	entries []JournalEntry
+	version    int = 1
+	entries    []JournalEntry
+	corrupt    bool
+	load_error string
 }
 
 pub fn default_journal_path() string {
 	return os.join_path(os.getwd(), '.atlas', 'transfer_journal.json')
 }
 
-pub fn load_journal(path string) TransferJournal {
+// load_journal_checked returns a parse error for unreadable/corrupt journal files instead of
+// silently treating them as empty; the corrupt file is left untouched for inspection.
+pub fn load_journal_checked(path string) !TransferJournal {
 	if !os.exists(path) {
 		return TransferJournal{}
 	}
-	raw := os.read_file(path) or { return TransferJournal{} }
-	return json2.decode[TransferJournal](raw) or { TransferJournal{} }
+	raw := os.read_file(path) or { return error('failed to read transfer journal ${path}: ${err.msg()}') }
+	if raw.trim_space().len == 0 {
+		return error('transfer journal ${path} is empty/corrupt')
+	}
+	return json2.decode[TransferJournal](raw) or {
+		return error('transfer journal ${path} is corrupt: ${err.msg()}')
+	}
+}
+
+// load_journal is the UI-friendly wrapper: corrupt journals surface as a visible corrupt
+// marker with pending_count()>0 so recovery can report them instead of ignoring them.
+pub fn load_journal(path string) TransferJournal {
+	j := load_journal_checked(path) or {
+		return TransferJournal{
+			corrupt:    true
+			load_error: err.msg()
+		}
+	}
+	return j
 }
 
 pub fn save_journal(path string, j TransferJournal) ! {
@@ -64,6 +120,9 @@ pub fn save_journal(path string, j TransferJournal) ! {
 
 // pending_count reports resumable entries (excludes 'done' and terminally 'failed').
 pub fn (j &TransferJournal) pending_count() int {
+	if j.corrupt {
+		return 1
+	}
 	mut n := 0
 	for e in j.entries {
 		if e.status !in ['done', 'failed'] {
@@ -74,13 +133,13 @@ pub fn (j &TransferJournal) pending_count() int {
 }
 
 // upsert_journal_entry atomically adds or updates one live transfer entry in the journal.
-pub fn upsert_journal_entry(path string, entry JournalEntry) {
+pub fn upsert_journal_entry(path string, entry JournalEntry) ! {
 	if path.len == 0 {
 		return
 	}
 	journal_mu.lock()
 	defer { journal_mu.unlock() }
-	mut j := load_journal(path)
+	mut j := load_journal_checked(path)!
 	now := time.now().unix()
 	mut e := entry
 	e.updated_at = now
@@ -94,7 +153,20 @@ pub fn upsert_journal_entry(path string, entry JournalEntry) {
 	mut updated := false
 	for i := 0; i < j.entries.len; i++ {
 		if j.entries[i].kind == e.kind && j.entries[i].src_path == e.src_path && j.entries[i].dst_path == e.dst_path {
-			e.id = j.entries[i].id
+			prev := j.entries[i]
+			e.id = prev.id
+			if e.bytes_total == 0 {
+				e.bytes_total = prev.bytes_total
+			}
+			if e.src_mtime == 0 {
+				e.src_mtime = prev.src_mtime
+			}
+			if e.src_sha256.len == 0 {
+				e.src_sha256 = prev.src_sha256
+			}
+			if e.manifest.len == 0 {
+				e.manifest = prev.manifest.clone()
+			}
 			j.entries[i] = e
 			updated = true
 			break
@@ -104,17 +176,17 @@ pub fn upsert_journal_entry(path string, entry JournalEntry) {
 		e.id = j.entries.len + 1
 		j.entries << e
 	}
-	save_journal_locked(path, j) or {}
+	save_journal_locked(path, j)!
 }
 
 // remove_journal_entry removes a completed live transfer entry and deletes the file when empty.
-pub fn remove_journal_entry(path string, kind string, src string, dst string) {
+pub fn remove_journal_entry(path string, kind string, src string, dst string) ! {
 	if path.len == 0 || !os.exists(path) {
 		return
 	}
 	journal_mu.lock()
 	defer { journal_mu.unlock() }
-	mut j := load_journal(path)
+	mut j := load_journal_checked(path)!
 	mut kept := []JournalEntry{}
 	for e in j.entries {
 		if !(e.kind == kind && e.src_path == src && e.dst_path == dst) {
@@ -122,25 +194,37 @@ pub fn remove_journal_entry(path string, kind string, src string, dst string) {
 		}
 	}
 	if kept.len == 0 {
-		os.rm(path) or {}
+		os.rm(path)!
 		return
 	}
 	j.entries = kept
-	save_journal_locked(path, j) or {}
+	save_journal_locked(path, j)!
 }
 
 // discard_journal removes leftover `.atlas_part` temp files and deletes the journal file.
-pub fn discard_journal(path string) {
+pub fn discard_journal(path string) ! {
 	journal_mu.lock()
 	defer { journal_mu.unlock() }
 	j := load_journal(path)
+	mut first_err := ''
 	for e in j.entries {
 		if e.part_path.len > 0 && os.exists(e.part_path) {
-			os.rm(e.part_path) or {}
+			os.rm(e.part_path) or {
+				if first_err.len == 0 {
+					first_err = err.msg()
+				}
+			}
 		}
 	}
 	if os.exists(path) {
-		os.rm(path) or {}
+		os.rm(path) or {
+			if first_err.len == 0 {
+				first_err = err.msg()
+			}
+		}
+	}
+	if first_err.len > 0 {
+		return error('failed to discard journal: ${first_err}')
 	}
 }
 
@@ -149,7 +233,7 @@ pub fn record_transfer_batch(path string, mut entries []JournalEntry) ! {
 	journal_mu.lock()
 	defer { journal_mu.unlock() }
 	now := time.now().unix()
-	for i := 0; i < entries.len; i++ {
+	for i in 0 .. entries.len {
 		entries[i].id = i + 1
 		entries[i].updated_at = now
 		if entries[i].kind in ['copy', 'move'] && entries[i].part_path.len == 0 && entries[i].dst_path.len > 0 {
@@ -174,17 +258,43 @@ pub mut:
 	errors    []string
 }
 
-// resume_journal finishes any interrupted copy, move, zip, or unzip entries recorded on disk:
-// - `copy`: prefix-SHA-verified byte-offset resume via `.atlas_part`
-// - `move`: never removes source until destination SHA-256 matches (prevents split-brain)
-// - `copy_dir` / `move_dir`: staged verified directory copy / move
+fn source_metadata_changed(e JournalEntry) bool {
+	if !os.is_file(e.src_path) {
+		return false
+	}
+	if e.bytes_total > 0 && i64(os.file_size(e.src_path)) != e.bytes_total {
+		return true
+	}
+	if e.src_mtime > 0 && os.file_last_mod_unix(e.src_path) != e.src_mtime {
+		return true
+	}
+	return false
+}
+
+// resume_journal finishes any interrupted transfer entries recorded on disk:
+// - `copy`: prefix-SHA-verified byte-offset resume via `.atlas_part` (source metadata validated)
+// - `move`: never removes source until destination SHA-256 matches current source
+// - `copy_dir` / `move_dir`: staged manifest-verified directory copy / move
 // - `zip`: restarts into a fresh staged archive (standard ZIP cannot append safely)
 // - `unzip`: validates & extracts via staging dir using `extract_archive_safe`
+// Journal persistence failures stop recovery before the next destructive step.
 pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeReport {
-	journal_mu.lock()
-	mut j := load_journal(path)
-	journal_mu.unlock()
 	mut rep := ResumeReport{}
+	if !acquire_journal_session(path) {
+		rep.failed = 1
+		rep.errors << 'journal recovery already in progress for ${path}'
+		return rep
+	}
+	defer { release_journal_session(path) }
+	journal_mu.lock()
+	mut j := load_journal_checked(path) or {
+		load_err := err.msg()
+		journal_mu.unlock()
+		rep.failed = 1
+		rep.errors << load_err
+		return rep
+	}
+	journal_mu.unlock()
 	total := j.entries.len
 	if total == 0 {
 		return rep
@@ -200,10 +310,14 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 		e.status = 'in_progress'
 		e.updated_at = time.now().unix()
 		j.entries[i] = e
-		journal_mu.lock()
-		save_journal_locked(path, j) or {}
-		journal_mu.unlock()
-
+		persist_journal(path, j) or {
+			e.status = prev_status
+			j.entries[i] = e
+			rep.failed++
+			rep.errors << 'journal write failed before resuming ${e.kind} ${e.dst_path}: ${err.msg()}'
+			continue
+		}
+		mut entry_done := false
 		match e.kind {
 			'copy' {
 				if !os.is_file(e.src_path) {
@@ -213,22 +327,27 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 					rep.errors << e.error_msg
 				} else {
 					part := if e.part_path.len > 0 { e.part_path } else { '${e.dst_path}.atlas_part' }
+					if source_metadata_changed(e) {
+						if os.exists(part) {
+							os.rm(part) or {}
+						}
+					}
 					hash := fs.copy_file_resumable(e.src_path, e.dst_path, part, fn (_ i64, _ i64) {}) or {
 						e.status = 'failed'
 						e.error_msg = err.msg()
 						rep.failed++
-						rep.errors << err.msg()
+						rep.errors << e.error_msg
 						j.entries[i] = e
-						journal_mu.lock()
-						save_journal_locked(path, j) or {}
-						journal_mu.unlock()
+						persist_journal(path, j) or {}
 						continue
 					}
 					e.src_sha256 = hash
+					e.bytes_total = i64(os.file_size(e.src_path))
+					e.src_mtime = os.file_last_mod_unix(e.src_path)
 					e.bytes_done = e.bytes_total
 					e.status = 'done'
 					e.error_msg = ''
-					rep.completed++
+					entry_done = true
 				}
 			}
 			'copy_dir' {
@@ -240,145 +359,206 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 				} else {
 					mut lf := fs.new_local_fs()
 					lf.use_trash = false
-					_ = copy_dir_staged_replace(mut lf, e.src_path, e.dst_path, true) or {
+					drep := copy_dir_staged_replace(mut lf, e.src_path, e.dst_path, true) or {
 						e.status = 'failed'
 						e.error_msg = err.msg()
 						rep.failed++
-						rep.errors << err.msg()
+						rep.errors << e.error_msg
 						j.entries[i] = e
-						journal_mu.lock()
-						save_journal_locked(path, j) or {}
-						journal_mu.unlock()
+						persist_journal(path, j) or {}
 						continue
 					}
+					e.manifest = drep.manifest.clone()
 					e.status = 'done'
 					e.error_msg = ''
-					rep.completed++
+					entry_done = true
 				}
 			}
 			'move' {
-				// If a prior crash left a verified copy at dst, confirm hash before deleting src!
+				mut verified_done := false
 				if e.src_sha256.len == 64 && os.is_file(e.dst_path) {
 					dst_h := fs.file_sha256(e.dst_path) or { '' }
 					if dst_h.len == 64 && dst_h == e.src_sha256 {
-						if os.exists(e.src_path) {
-							os.rm(e.src_path) or {
-								e.status = 'copy_verified'
-								e.error_msg = 'verified copy exists; source delete failed: ${err.msg()}'
-								rep.failed++
-								rep.errors << e.error_msg
-								j.entries[i] = e
-								journal_mu.lock()
-								save_journal_locked(path, j) or {}
-								journal_mu.unlock()
-								continue
+						if !os.exists(e.src_path) {
+							e.status = 'done'
+							e.error_msg = ''
+							verified_done = true
+						} else {
+							src_now := fs.file_sha256(e.src_path) or { '' }
+							if src_now.len == 64 && src_now == dst_h {
+								os.rm(e.src_path) or {
+									e.status = 'copy_verified'
+									e.error_msg = 'verified copy exists; source delete failed: ${err.msg()}'
+									j.entries[i] = e
+									persist_journal(path, j) or {}
+									rep.failed++
+									rep.errors << e.error_msg
+									continue
+								}
+								e.status = 'done'
+								e.error_msg = ''
+								verified_done = true
 							}
 						}
-						e.status = 'done'
-						e.error_msg = ''
-						rep.completed++
-						j.entries[i] = e
-						journal_mu.lock()
-						save_journal_locked(path, j) or {}
-						journal_mu.unlock()
-						continue
 					}
 				}
-				if !os.is_file(e.src_path) {
+				if verified_done {
+					entry_done = true
+				} else if !os.is_file(e.src_path) {
 					e.status = 'failed'
 					e.error_msg = 'source missing (destination not verified): ${e.src_path}'
 					rep.failed++
 					rep.errors << e.error_msg
 				} else {
 					part := if e.part_path.len > 0 { e.part_path } else { '${e.dst_path}.atlas_part' }
+					if source_metadata_changed(e) {
+						if os.exists(part) {
+							os.rm(part) or {}
+						}
+					}
 					hash := fs.copy_file_resumable(e.src_path, e.dst_path, part, fn (_ i64, _ i64) {}) or {
 						e.status = 'failed'
 						e.error_msg = err.msg()
 						rep.failed++
-						rep.errors << err.msg()
-						j.entries[i] = e
-						journal_mu.lock()
-						save_journal_locked(path, j) or {}
-						journal_mu.unlock()
-						continue
-					}
-					e.src_sha256 = hash
-					e.status = 'copy_verified'
-					j.entries[i] = e
-					journal_mu.lock()
-					save_journal_locked(path, j) or {}
-					journal_mu.unlock()
-					os.rm(e.src_path) or {
-						e.error_msg = 'copied & verified; source removal failed: ${err.msg()}'
-						rep.failed++
 						rep.errors << e.error_msg
 						j.entries[i] = e
-						journal_mu.lock()
-						save_journal_locked(path, j) or {}
-						journal_mu.unlock()
+						persist_journal(path, j) or {}
+						continue
+					}
+					src_confirm := fs.file_sha256(e.src_path) or { '' }
+					e.src_sha256 = hash
+					e.bytes_total = i64(os.file_size(e.src_path))
+					e.src_mtime = os.file_last_mod_unix(e.src_path)
+					if src_confirm.len != 64 || src_confirm != hash {
+						e.status = 'copy_verified'
+						e.error_msg = 'source changed during move copy; destination kept, source not removed'
+						j.entries[i] = e
+						persist_journal(path, j) or {}
+						rep.failed++
+						rep.errors << e.error_msg
+						continue
+					}
+					e.status = 'copy_verified'
+					j.entries[i] = e
+					persist_journal(path, j) or {
+						e.error_msg = 'journal write failed before source removal: ${err.msg()}'
+						j.entries[i] = e
+						rep.failed++
+						rep.errors << e.error_msg
+						continue
+					}
+					os.rm(e.src_path) or {
+						e.error_msg = 'copied & verified; source removal failed: ${err.msg()}'
+						j.entries[i] = e
+						persist_journal(path, j) or {}
+						rep.failed++
+						rep.errors << e.error_msg
 						continue
 					}
 					e.status = 'done'
 					e.bytes_done = e.bytes_total
 					e.error_msg = ''
-					rep.completed++
+					entry_done = true
 				}
 			}
 			'move_dir' {
-				mut copied_ok := false
+				mut verified := false
+				mut manifest := e.manifest.clone()
+				mut lf := fs.new_local_fs()
+				lf.use_trash = false
 				if prev_status == 'copy_verified' && os.is_dir(e.dst_path) {
-					if os.is_dir(e.src_path) {
-						mut lf_chk := fs.new_local_fs()
-						src_f, src_b := tree_totals(lf_chk, e.src_path) or { -1, i64(-1) }
-						dst_f, dst_b := tree_totals(lf_chk, e.dst_path) or { -2, i64(-2) }
-						copied_ok = src_f >= 0 && src_f == dst_f && src_b == dst_b
-					} else {
-						copied_ok = true
+					mut dst_valid := true
+					dst_m := tree_manifest(mut lf, e.dst_path) or {
+						dst_valid = false
+						[]string{}
+					}
+					if dst_valid {
+						if manifest.len == 0 {
+							if os.is_dir(e.src_path) {
+								mut src_valid := true
+								src_m := tree_manifest(mut lf, e.src_path) or {
+									src_valid = false
+									[]string{}
+								}
+								if src_valid && src_m == dst_m {
+									manifest = src_m.clone()
+									verified = true
+								}
+							}
+						} else if dst_m == manifest {
+							if os.is_dir(e.src_path) {
+								mut src_valid := true
+								src_m := tree_manifest(mut lf, e.src_path) or {
+									src_valid = false
+									[]string{}
+								}
+								if src_valid && src_m == manifest {
+									verified = true
+								}
+							} else {
+								verified = true
+							}
+						}
 					}
 				}
-				if !copied_ok && os.is_dir(e.src_path) {
-					mut lf := fs.new_local_fs()
-					lf.use_trash = false
-					_ = copy_dir_staged_replace(mut lf, e.src_path, e.dst_path, true) or {
+				if !verified && os.is_dir(e.src_path) {
+					drep := copy_dir_staged_replace(mut lf, e.src_path, e.dst_path, true) or {
 						e.status = 'failed'
 						e.error_msg = err.msg()
 						rep.failed++
-						rep.errors << err.msg()
+						rep.errors << e.error_msg
 						j.entries[i] = e
-						journal_mu.lock()
-						save_journal_locked(path, j) or {}
-						journal_mu.unlock()
+						persist_journal(path, j) or {}
 						continue
 					}
-					copied_ok = true
+					manifest = drep.manifest.clone()
+					e.manifest = manifest.clone()
 					e.status = 'copy_verified'
 					j.entries[i] = e
-					journal_mu.lock()
-					save_journal_locked(path, j) or {}
-					journal_mu.unlock()
+					persist_journal(path, j) or {
+						e.error_msg = 'journal write failed before source removal: ${err.msg()}'
+						j.entries[i] = e
+						rep.failed++
+						rep.errors << e.error_msg
+						continue
+					}
+					verified = true
 				}
-				if !copied_ok {
+				if !verified {
 					e.status = 'failed'
-					e.error_msg = 'source directory missing before verification: ${e.src_path}'
+					e.error_msg = 'source directory missing and destination could not be verified: ${e.src_path}'
 					rep.failed++
 					rep.errors << e.error_msg
 				} else {
 					if os.is_dir(e.src_path) {
+						mut cur_valid := true
+						cur_m := tree_manifest(mut lf, e.src_path) or {
+							cur_valid = false
+							[]string{}
+						}
+						if !cur_valid || cur_m != manifest {
+							e.status = 'copy_verified'
+							e.error_msg = 'source directory changed after verification; refusing to remove source'
+							j.entries[i] = e
+							persist_journal(path, j) or {}
+							rep.failed++
+							rep.errors << e.error_msg
+							continue
+						}
 						os.rmdir_all(e.src_path) or {
 							e.status = 'copy_verified'
 							e.error_msg = 'verified directory copy exists; source delete failed: ${err.msg()}'
+							j.entries[i] = e
+							persist_journal(path, j) or {}
 							rep.failed++
 							rep.errors << e.error_msg
-							j.entries[i] = e
-							journal_mu.lock()
-							save_journal_locked(path, j) or {}
-							journal_mu.unlock()
 							continue
 						}
 					}
+					e.manifest = manifest.clone()
 					e.status = 'done'
 					e.error_msg = ''
-					rep.completed++
+					entry_done = true
 				}
 			}
 			'zip' {
@@ -386,44 +566,46 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 					e.status = 'failed'
 					e.error_msg = err.msg()
 					rep.failed++
-					rep.errors << err.msg()
+					rep.errors << e.error_msg
 					j.entries[i] = e
-					journal_mu.lock()
-					save_journal_locked(path, j) or {}
-					journal_mu.unlock()
+					persist_journal(path, j) or {}
 					continue
 				}
 				e.status = 'done'
 				e.error_msg = ''
-				rep.completed++
+				entry_done = true
 			}
 			'unzip' {
 				_ = fs.extract_archive_safe(e.src_path, e.dst_path) or {
 					e.status = 'failed'
 					e.error_msg = err.msg()
 					rep.failed++
-					rep.errors << err.msg()
+					rep.errors << e.error_msg
 					j.entries[i] = e
-					journal_mu.lock()
-					save_journal_locked(path, j) or {}
-					journal_mu.unlock()
+					persist_journal(path, j) or {}
 					continue
 				}
 				e.status = 'done'
 				e.error_msg = ''
-				rep.completed++
+				entry_done = true
 			}
 			else {
 				e.status = 'failed'
 				e.error_msg = 'unknown journal kind: ${e.kind}'
 				rep.failed++
+				rep.errors << e.error_msg
 			}
 		}
 		e.updated_at = time.now().unix()
 		j.entries[i] = e
-		journal_mu.lock()
-		save_journal_locked(path, j) or {}
-		journal_mu.unlock()
+		persist_journal(path, j) or {
+			rep.failed++
+			rep.errors << 'journal write failed after ${e.kind} ${e.dst_path}: ${err.msg()}'
+			continue
+		}
+		if entry_done {
+			rep.completed++
+		}
 	}
 	mut all_done := true
 	for entry in j.entries {
@@ -434,7 +616,9 @@ pub fn resume_journal(path string, on_progress fn (int, int, string)) ResumeRepo
 	}
 	if all_done && os.exists(path) {
 		journal_mu.lock()
-		os.rm(path) or {}
+		os.rm(path) or {
+			rep.errors << 'failed to remove completed journal: ${err.msg()}'
+		}
 		journal_mu.unlock()
 	}
 	return rep

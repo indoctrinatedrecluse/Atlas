@@ -371,7 +371,10 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 		base_dir:  base_dir
 		rel_names: names
 		status:    'in_progress'
-	})
+	}) or {
+		s.status = 'Zip aborted — journal write failed: ${err.msg()}'
+		return
+	}
 	fs.create_zip_archive(base_dir, names, out_zip) or {
 		ops.upsert_journal_entry(jpath, ops.JournalEntry{
 			kind:      'zip'
@@ -380,16 +383,17 @@ pub fn (mut s AppState) compress_selected_to_zip() {
 			rel_names: names
 			status:    'failed'
 			error_msg: err.msg()
-		})
+		}) or {}
 		s.journal_pending = ops.load_journal(jpath).pending_count()
 		s.status = 'Zip failed: ${err.msg()}'
 		return
 	}
-	ops.remove_journal_entry(jpath, 'zip', '', out_zip)
+	mut zip_cleanup := ''
+	ops.remove_journal_entry(jpath, 'zip', '', out_zip) or { zip_cleanup = ' (journal cleanup pending: ${err.msg()})' }
 	s.journal_pending = ops.load_journal(jpath).pending_count()
 	s.reload_both()
 	s.select_by_path(out_zip)
-	s.status = 'Compressed ${items.len} item(s) -> ${zip_name}'
+	s.status = 'Compressed ${items.len} item(s) -> ${zip_name}${zip_cleanup}'
 }
 
 pub fn (mut s AppState) extract_selected_archive(to_other bool) {
@@ -415,7 +419,10 @@ pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 		src_path: entry.path
 		dst_path: dst_dir
 		status:   'in_progress'
-	})
+	}) or {
+		s.status = 'Extract aborted — journal write failed: ${err.msg()}'
+		return
+	}
 	fs.extract_archive(entry.path, dst_dir) or {
 		ops.upsert_journal_entry(jpath, ops.JournalEntry{
 			kind:      'unzip'
@@ -423,15 +430,16 @@ pub fn (mut s AppState) extract_selected_archive(to_other bool) {
 			dst_path:  dst_dir
 			status:    'failed'
 			error_msg: err.msg()
-		})
+		}) or {}
 		s.journal_pending = ops.load_journal(jpath).pending_count()
 		s.status = 'Extract failed: ${err.msg()}'
 		return
 	}
-	ops.remove_journal_entry(jpath, 'unzip', entry.path, dst_dir)
+	mut ext_cleanup := ''
+	ops.remove_journal_entry(jpath, 'unzip', entry.path, dst_dir) or { ext_cleanup = ' (journal cleanup pending: ${err.msg()})' }
 	s.journal_pending = ops.load_journal(jpath).pending_count()
 	s.reload_both()
-	s.status = 'Extracted ${entry.name} -> ${dst_dir}'
+	s.status = 'Extracted ${entry.name} -> ${dst_dir}${ext_cleanup}'
 }
 
 pub fn (mut s AppState) resume_interrupted_transfers() {
@@ -452,10 +460,12 @@ pub fn (mut s AppState) resume_interrupted_transfers() {
 	s.push_toast('RESUMING TRANSFERS...', 'cyan')
 	spawn fn [mut s, jpath] () {
 		rep := ops.resume_journal(jpath, fn (_ int, _ int, _ string) {})
+		err_msg := if rep.errors.len > 0 { rep.errors[0] } else { '' }
 		s.scan_mu.lock()
 		s.journal_resume_completed = rep.completed
 		s.journal_resume_skipped = rep.skipped
 		s.journal_resume_failed = rep.failed
+		s.journal_resume_error = err_msg
 		s.journal_resume_ready = true
 		s.scan_mu.unlock()
 	}()
@@ -472,10 +482,21 @@ pub fn (mut s AppState) discard_interrupted_transfers() {
 	}
 	jpath := ops.default_journal_path()
 	had_journal := ops.load_journal(jpath).entries.len > 0 || os.exists(jpath)
+	mut discard_msg := ''
 	if had_journal {
-		ops.discard_journal(jpath)
+		ops.discard_journal(jpath) or {
+			discard_msg = err.msg()
+		}
+	}
+	if discard_msg.len > 0 {
+		s.journal_corrupt = ops.load_journal(jpath).corrupt
+		s.journal_pending = ops.load_journal(jpath).pending_count()
+		s.status = 'Discard failed: ${discard_msg}'
+		s.push_toast('JOURNAL DISCARD FAILED', 'red')
+		return
 	}
 	s.journal_pending = 0
+	s.journal_corrupt = false
 	s.engine.clear_recovery_issues()
 	s.recovery_issues = []ops.RecoveryIssue{}
 	if had_journal {

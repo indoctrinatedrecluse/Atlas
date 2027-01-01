@@ -1,6 +1,8 @@
 module fs
 
 import os
+import sync
+import time
 
 fn test_exclusive_temp_and_atomic_overwrite() {
 	dir := os.join_path(os.temp_dir(), 'atlas_tmp_safety_${os.getpid()}')
@@ -132,5 +134,131 @@ fn test_zip_creation_leaves_no_reserved_staging_orphans() {
 	assert os.exists(zip_path)
 	for name in os.ls(dir) or { []string{} } {
 		assert !name.starts_with('.atlas_zip'), 'orphaned zip staging file: ${name}'
+	}
+}
+
+@[heap]
+struct ExtractRaceOutcome {
+mut:
+	mu    sync.Mutex
+	done  bool
+	count int
+	err   string
+}
+
+fn (mut o ExtractRaceOutcome) finish(count int, err_msg string) {
+	o.mu.lock()
+	o.count = count
+	o.err = err_msg
+	o.done = true
+	o.mu.unlock()
+}
+
+fn (mut o ExtractRaceOutcome) state() (bool, int, string) {
+	o.mu.lock()
+	defer { o.mu.unlock() }
+	return o.done, o.count, o.err
+}
+
+fn test_archive_extract_snapshot_cleanup_failure_and_replacement_race() {
+	dir := os.join_path(os.temp_dir(), 'atlas_arc_snap_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	old_src := os.join_path(dir, 'old_src')
+	new_src := os.join_path(dir, 'new_src')
+	os.mkdir_all(old_src)!
+	os.mkdir_all(new_src)!
+	mut old_names := []string{}
+	mut new_names := []string{}
+	for i in 0 .. 40 {
+		on := 'old_${i}.txt'
+		nn := 'new_${i}.txt'
+		os.write_file(os.join_path(old_src, on), 'OLD-${i}-'.repeat(1024))!
+		os.write_file(os.join_path(new_src, nn), 'NEW-${i}-'.repeat(1024))!
+		old_names << on
+		new_names << nn
+	}
+	zip_old := os.join_path(dir, 'old.zip')
+	zip_new := os.join_path(dir, 'new.zip')
+	create_zip_archive(old_src, old_names, zip_old)!
+	create_zip_archive(new_src, new_names, zip_new)!
+
+	// Successful extraction cleans up both staging dir and private archive snapshot.
+	out1 := os.join_path(dir, 'out1')
+	cnt := extract_archive_safe(zip_old, out1)!
+	assert cnt == old_names.len
+	for name in os.ls(dir) or { []string{} } {
+		assert !name.starts_with('.__atlas_ext_'), 'staging leftover: ${name}'
+		assert !name.starts_with('.atlas_arc'), 'snapshot leftover: ${name}'
+	}
+
+	// Corrupt archive fails cleanly and leaves no staging/snapshot or destination debris.
+	garbage := os.join_path(dir, 'garbage.zip')
+	os.write_file(garbage, 'this is not a valid archive')!
+	garbage_out := os.join_path(dir, 'garbage_out')
+	if _ := extract_archive_safe(garbage, garbage_out) {
+		assert false, 'expected garbage archive failure'
+	}
+	assert !os.exists(garbage_out)
+	for name in os.ls(dir) or { []string{} } {
+		assert !name.starts_with('.__atlas_ext_'), 'staging leftover after failure: ${name}'
+		assert !name.starts_with('.atlas_arc'), 'snapshot leftover after failure: ${name}'
+	}
+
+	// Replacement race: swapping the archive path while extraction runs must produce one
+	// complete immutable snapshot's contents, never a mix.
+	race_zip := os.join_path(dir, 'race.zip')
+	os.write_file(race_zip, os.read_file(zip_old)!)!
+	race_out := os.join_path(dir, 'race_out')
+	mut outcome := &ExtractRaceOutcome{}
+	spawn fn [mut outcome, race_zip, race_out] () {
+		res := extract_archive_safe(race_zip, race_out) or {
+			outcome.finish(0, err.msg())
+			return
+		}
+		outcome.finish(res, '')
+	}()
+	new_bytes := os.read_file(zip_new)!.bytes()
+	time.sleep(2 * time.millisecond)
+	for _ in 0 .. 100 {
+		done, _, _ := outcome.state()
+		if done {
+			break
+		}
+		write_file_atomic(race_zip, new_bytes) or {
+			time.sleep(1 * time.millisecond)
+			continue
+		}
+		break
+	}
+	deadline := time.now().unix_milli() + 10000
+	mut final_done := false
+	mut final_count := 0
+	mut final_err := ''
+	for {
+		final_done, final_count, final_err = outcome.state()
+		if final_done || time.now().unix_milli() >= deadline {
+			break
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	assert final_done
+	assert final_err == '', 'race extraction failed: ${final_err}'
+	assert final_count == old_names.len
+	files := os.ls(race_out) or { []string{} }
+	assert files.len == old_names.len
+	mut old_count := 0
+	mut new_count := 0
+	for f in files {
+		if f.starts_with('old_') {
+			old_count++
+		} else if f.starts_with('new_') {
+			new_count++
+		}
+	}
+	assert (old_count == old_names.len && new_count == 0) || (new_count == new_names.len && old_count == 0)
+	for name in os.ls(dir) or { []string{} } {
+		assert !name.starts_with('.__atlas_ext_'), 'staging leftover after race: ${name}'
+		assert !name.starts_with('.atlas_arc'), 'snapshot leftover after race: ${name}'
 	}
 }

@@ -339,11 +339,14 @@ pub mut:
 	drag_cur_y       f64
 	drag_active      bool
 	journal_pending  int
+	journal_corrupt  bool
 	journal_resuming bool
 	journal_resume_ready     bool
 	journal_resume_completed int
 	journal_resume_skipped   int
 	journal_resume_failed    int
+	journal_resume_error     string
+	config_error     string
 	recovery_issues  []ops.RecoveryIssue
 }
 
@@ -450,10 +453,16 @@ pub fn new_local_state() &AppState {
 	state.everything = fs.probe_everything()
 	state.rclone_status = fs.probe_rclone()
 	state.engine.journal_path = ops.default_journal_path()
-	j_pending := ops.load_journal(state.engine.journal_path).pending_count()
+	j_loaded := ops.load_journal(state.engine.journal_path)
+	state.journal_corrupt = j_loaded.corrupt
+	j_pending := j_loaded.pending_count()
 	if j_pending > 0 {
 		state.journal_pending = j_pending
-		state.push_toast('${j_pending} interrupted transfer(s) — Operations to Resume', 'amber')
+		if j_loaded.corrupt {
+			state.push_toast('TRANSFER JOURNAL CORRUPT — inspect or discard', 'amber')
+		} else {
+			state.push_toast('${j_pending} interrupted transfer(s) — Operations to Resume', 'amber')
+		}
 	}
 	// Probe WSL distros off the startup path; bookmarks are appended on the UI thread in tick().
 	spawn fn [mut state] () {
@@ -756,7 +765,9 @@ pub fn (mut s AppState) switch_provider_mode(use_demo bool) {
 		s.init_index(os.join_path(db_dir, 'atlas.db'))
 		s.start_async_index()
 		s.engine.journal_path = ops.default_journal_path()
-		s.journal_pending = ops.load_journal(s.engine.journal_path).pending_count()
+		j_loaded := ops.load_journal(s.engine.journal_path)
+		s.journal_corrupt = j_loaded.corrupt
+		s.journal_pending = j_loaded.pending_count()
 		s.status = 'Switched to LocalFS live disk (${start}).'
 	}
 	s.plugins = fs.probe_system_capabilities(s.idx.has_fts5)
@@ -1947,19 +1958,27 @@ pub fn (mut s AppState) tick() bool {
 	mut jr_completed := 0
 	mut jr_skipped := 0
 	mut jr_failed := 0
+	mut jr_error := ''
 	if got_journal_resume {
 		jr_completed = s.journal_resume_completed
 		jr_skipped = s.journal_resume_skipped
 		jr_failed = s.journal_resume_failed
+		jr_error = s.journal_resume_error
 		s.journal_resume_ready = false
 	}
 	s.scan_mu.unlock()
 	if got_journal_resume {
 		s.journal_resuming = false
-		s.journal_pending = ops.load_journal(ops.default_journal_path()).pending_count()
+		jp := ops.load_journal(ops.default_journal_path())
+		s.journal_corrupt = jp.corrupt
+		s.journal_pending = jp.pending_count()
 		s.reload_both()
 		if jr_failed > 0 {
-			s.status = 'Resumed ${jr_completed}, skipped ${jr_skipped}, failed ${jr_failed}.'
+			if jr_error.len > 0 {
+				s.status = 'Resume failed (${jr_failed}): ${jr_error}'
+			} else {
+				s.status = 'Resumed ${jr_completed}, skipped ${jr_skipped}, failed ${jr_failed}.'
+			}
 			s.push_toast('RESUME: ${jr_completed} OK / ${jr_failed} ERR', 'amber')
 		} else {
 			s.status = 'Resumed ${jr_completed} transfer(s) (${jr_skipped} already done).'
@@ -2192,9 +2211,11 @@ pub fn (mut s AppState) tick() bool {
 		if !s.engine.is_busy() {
 			s.status = 'Background queue finished — panes refreshed.'
 			if !s.using_demo {
-				jp := ops.load_journal(ops.default_journal_path()).pending_count()
-				if jp != s.journal_pending {
-					s.journal_pending = jp
+				jp := ops.load_journal(ops.default_journal_path())
+				s.journal_corrupt = jp.corrupt
+				jpc := jp.pending_count()
+				if jpc != s.journal_pending {
+					s.journal_pending = jpc
 					changed = true
 				}
 			}
@@ -2244,7 +2265,13 @@ pub fn (mut s AppState) init_index(path string) {
 }
 
 pub fn (mut s AppState) apply_persisted_config() {
-	cfg := load_config(config_path())
+	cfg := load_config_checked(config_path()) or {
+		s.config_error = err.msg()
+		s.status = 'Config error — using defaults (file preserved): ${err.msg()}'
+		s.push_toast('CONFIG CORRUPT — FILE PRESERVED', 'amber')
+		return
+	}
+	s.config_error = ''
 	s.high_contrast = cfg.high_contrast
 	s.reduced_effects = cfg.reduced_effects
 	s.show_bottom_dock = cfg.show_bottom_dock
@@ -2311,6 +2338,9 @@ pub fn (mut s AppState) apply_persisted_config() {
 }
 
 pub fn (s &AppState) persist_config() {
+	if s.config_error.len > 0 {
+		return
+	}
 	mut saved_tabs := []string{}
 	for i, t in s.tabs {
 		if i >= 8 {

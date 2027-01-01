@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2027-01-01
+
+### Fixed
+- **Journal persistence is now fail-closed:** `upsert_journal_entry()`, `remove_journal_entry()`, `discard_journal()`, and `record_transfer_batch()` return errors instead of silently swallowing failures. A failed initial journal write aborts queued copy/move operations before touching destination files, and a failed `copy_verified` transition leaves the source intact until verification is durably recorded.
+- **Directory copy/move verification is content-addressed:** `copy_dir_staged_replace()` and `move_dir` recovery now build and compare deterministic SHA-256 tree manifests (relative path, size, digest) between source and staging/destination instead of trusting file counts and byte totals.
+- **Resume validates source identity:** `.atlas_part` resumes discard stale partial files when source size/mtime changed, and `move` re-hashes the current source after copying before deleting it; changed sources keep the source and report the mismatch.
+- **Single-owner recovery guard:** concurrent `resume_journal()` calls for the same journal path are rejected with an explicit in-progress error.
+- **Corrupt journals and configs are visible and preserved:** unreadable/corrupt transfer journals surface as corrupt recovery state, return a resume error, and remain on disk for inspection until discarded; malformed modern TOML configs report a parse error and are never overwritten or silently parsed by the legacy fallback (legacy flat configs are still migrated only when every line is a recognized legacy key).
+- **Archive extraction snapshot isolation:** archive preflight inspection and extraction both operate on a private immutable snapshot copy, preventing archive-swap TOCTOU races; staging/snapshot cleanup failures are reported, and extraction into a symlink/junction destination is refused without touching the target.
+
+### Added
+- Regression and fault-injection coverage for worker shutdown during large file copies/directory traversal/journal transitions, the full grouped rename undo/redo failure matrix, archive snapshot/replacement/junction races, corrupt journal/config handling, manifest tampering, stale partial invalidation, and journal write failure before copy.
+
 ## [1.3.0] - 2027-01-01
 
 ### Added
@@ -182,7 +195,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging and the Windows installer now ship `assets/atlas_cursor.cur` alongside the icon assets, and the version resource compiles in CI where the MSVC environment is pre-activated instead of a local `vcvars64.bat`.
 - Installer/Explorer context-menu launches passing a `%1` / `%V` path argument are now opened instead of ignored.
 
-[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/indoctrinatedrecluse/Atlas/compare/v1.1.0...v1.2.0
